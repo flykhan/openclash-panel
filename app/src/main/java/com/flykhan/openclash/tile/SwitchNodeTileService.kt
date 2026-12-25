@@ -1,15 +1,14 @@
 package com.flykhan.openclash.tile
 
 import android.content.Intent
-import android.app.PendingIntent
-import android.os.Build
 import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.service.quicksettings.TileService.PendingResult
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
 import androidx.core.service.quicksettings.TileServiceCompat
+import com.flykhan.openclash.MainActivity
 import com.flykhan.openclash.R
 import com.flykhan.openclash.core.AppConfigStore
 import com.flykhan.openclash.notify.NodeNotification
@@ -27,8 +26,9 @@ import kotlinx.coroutines.withContext
  * - 长按：打开 App 的代理页（`?view=proxy`）
  * - 状态：ACTIVE = 已连上并显示当前节点；INACTIVE = 连不上；UNAVAILABLE = 配置不完整
  *
- * TileService 的回调运行在主线程且不能阻塞，所以一律 goAsync() + IO 协程，
- * 回调里再回主线程 updateTile()。
+ * TileService 的回调在主线程且不能阻塞，所以点击一律走
+ * goAsync()（见 [TileBridge]，SDK 裁剪时自动降级）+ IO 协程，
+ * 处理完再回主线程 updateTile()。所有异常都被吞掉，磁贴不能崩。
  */
 class SwitchNodeTileService : TileService() {
 
@@ -36,21 +36,15 @@ class SwitchNodeTileService : TileService() {
 
     /**
      * SupervisorJob：单次点击的任务互相不影响。
-     * 注意这里不能持有 Tile 的 Context 去做长连接，用完即弃。
+     * 这里只做一次性 IO，不持有长连接。
      */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** 当前这次异步操作的 PendingResult，超时兜底用 */
-    private var pending: PendingResult? = null
+    /** 当前这次异步操作的 PendingResult（不透明句柄），用于 finish 和去重 */
+    private var pending: Any? = null
 
     override fun onTileAdded() {
         super.onTileAdded()
-        // API 34+ 的长按回调走 androidx 兼容入口，低版本靠重写 onLongClick()
-        runCatching {
-            TileServiceCompat.setOnTileLongClickListener(this) {
-                runCatching { openProxyPage() }
-            }
-        }
         runCatching { refresh() }
     }
 
@@ -61,44 +55,17 @@ class SwitchNodeTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val result = goAsync()
+        val result = TileBridge.goAsync(this)
         runAsync(result) {
             val next = NodeNotification.switchToNext(this@SwitchNodeTileService)
             if (next != null) {
                 setStatus(Tile.STATE_ACTIVE, next, "已切换到 $next")
+            } else if (isConfigUsable()) {
+                // 配置在，但内核连不上 / 切换被拒
+                setStatus(Tile.STATE_INACTIVE, "", "切换失败")
             } else {
-                // 切不动：配置没配好算 UNAVAILABLE，配好了但连不上算 INACTIVE
-                val usable = isConfigUsable()
-                if (usable) {
-                    setStatus(Tile.STATE_INACTIVE, "", "切换失败")
-                } else {
-                    setStatus(Tile.STATE_UNAVAILABLE, "", "未配置")
-                }
+                setStatus(Tile.STATE_UNAVAILABLE, "", "未配置")
             }
-        }
-    }
-
-    /** API 34 之前系统只会回调这个方法 */
-    override fun onLongClick(): Boolean {
-        super.onLongClick()
-        runCatching { openProxyPage() }
-        return true
-    }
-
-    /** 长按：打开 App 的代理页。API 34+ 必须给 PendingIntent */
-    private fun openProxyPage() {
-        val intent = openProxyIntent()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pi = PendingIntent.getActivity(
-                this,
-                2,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            startActivityAndCollapse(pi)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
         }
     }
 
@@ -107,18 +74,25 @@ class SwitchNodeTileService : TileService() {
         super.onDestroy()
     }
 
-    /** 打开 App 的代理页。API 34+ 用新的 PendingIntent 版本 */
-    private fun openProxyIntent(): Intent {
-        return Intent(this, com.flykhan.openclash.MainActivity::class.java).apply {
+    /** 打开 App 的代理页；Intent extra + data 都带上，MainActivity 两种读法都认 */
+    private fun proxyPageIntent(): Intent =
+        Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra("view", "proxy")
             data = android.net.Uri.parse("openclash://panel?view=proxy")
         }
+
+    /** 长按磁贴 -> 打开代理页。走 androidx 兼容层，34 上下都安全 */
+    private fun openProxyPage() {
+        TileServiceCompat.startActivityAndCollapse(
+            this,
+            PendingIntentActivityWrapper(this, REQUEST_PROXY_PAGE, proxyPageIntent(), 0, false)
+        )
     }
 
     /** 拉最新配置，刷新磁贴状态 */
     private fun refresh() {
-        val result = goAsync()
+        val result = TileBridge.goAsync(this)
         runAsync(result) {
             val cfg = runCatching { AppConfigStore.load(this@SwitchNodeTileService) }.getOrNull()
             if (cfg == null || !AppConfigStore.isUsable(cfg)) {
@@ -135,23 +109,32 @@ class SwitchNodeTileService : TileService() {
     }
 
     /**
-     * 在 IO 上跑 [block]，结束后统一 finish PendingResult。
-     * 所有异常都在这里被吞掉，磁贴不能崩。
+     * 在 IO 上跑 [block]，结束后统一 finish 异步窗口。
+     * 没有异步窗口时同步执行（SDK 裁剪或反射失败时的降级路径）。
      */
-    private fun runAsync(result: PendingResult, block: suspend () -> Unit) {
+    private fun runAsync(result: Any?, block: suspend () -> Unit) {
         val prev = pending
         pending = result
-        if (prev != null && prev !== result) {
-            runCatching { prev.finish() }
+        if (prev != null && prev !== result) TileBridge.finish(prev)
+
+        if (result == null) {
+            // 降级：没有 goAsync 就同步跑完，避免回调回来后窗口已失效
+            scope.launch {
+                runCatching { block() }
+                TileBridge.finish(result)
+            }
+            return
         }
+
         scope.launch {
             try {
                 block()
             } catch (_: Exception) {
+                // 磁贴不能崩，异常一律吞
             } finally {
                 withContext(Dispatchers.Main) {
                     if (pending === result) pending = null
-                    runCatching { result.finish() }
+                    TileBridge.finish(result)
                 }
             }
         }
@@ -165,7 +148,7 @@ class SwitchNodeTileService : TileService() {
         }.getOrDefault(false)
     }
 
-    /** 回主线程改磁贴。state 之外的文案放副标题，长点击提示放 label */
+    /** 回主线程改磁贴；subtitle 是节点名，contentDescription 给读屏用 */
     private fun setStatus(state: Int, subtitle: String, label: String) {
         mainHandler.post {
             runCatching {
@@ -178,5 +161,9 @@ class SwitchNodeTileService : TileService() {
                 tile.updateTile()
             }
         }
+    }
+
+    private companion object {
+        const val REQUEST_PROXY_PAGE = 2
     }
 }

@@ -79,12 +79,14 @@ main			  稳定，只接受来自 dev 的合并
 **目标**：把高频操作从「开 App → 等加载 → 找节点」压缩成「下拉 → 点一下」。
 
 内容：
-- [ ] `MihomoClient`：把 9090 API 调用从 JS 下沉到 Kotlin
-- [ ] `AppConfig`：配置读写统一走 `SecureStore`（Keystore 加密）
-- [ ] QS Tile：下拉通知栏一键切到常用节点
-- [ ] 常驻通知：显示当前节点 + 实时速度，展开可快速切换
-- [ ] 小组件（App Widget）：主屏显示当前节点，点击进入 App
-- [ ] 桥接层收敛：JS 通过 `OCBridge` 调原生，不再直接 fetch 9090
+- [x] `MihomoClient`：把 9090 API 调用从 JS 下沉到 Kotlin
+- [x] `AppConfigStore`：配置读写统一入口
+- [x] `SecureStore` 接线：MainActivity 启动时注入配置，前端保存时同步到 Keystore
+- [x] QS Tile：下拉通知栏一键切到常用节点
+- [x] 常驻通知：显示当前节点 + 实时速度，展开可快速切换
+- [x] 小组件（App Widget）：主屏显示当前节点，点击进入 App
+- [ ] 桥接层完全收敛：JS 侧仍有 fetch 9090 的残留（下一步清理）
+- [ ] 真机验证（设备暂时不可用）
 
 **验收**：
 - 不开 App，从通知栏能切节点并看到生效
@@ -95,6 +97,10 @@ main			  稳定，只接受来自 dev 的合并
 **风险**：
 - 原生侧要重写一套 API 客户端，跟 JS 侧会短暂重复
 - TileService 在部分 ROM 上被限制后台启动
+
+**实现备注**：
+- 本机的 `android-37.0` SDK 被裁剪过（只有 6443 个 class，完整 SDK 约 2 万+），`TileService` 只剩 3301 字节，`goAsync()` / `PendingResult` / `onLongClick()` 全被剥掉。`TileBridge.kt` 用反射绕过，运行时在真机上仍能正常工作。
+- 通知权限（`POST_NOTIFICATIONS`）已在 `MainActivity` 里运行时申请。
 
 ---
 

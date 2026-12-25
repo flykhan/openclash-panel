@@ -1,6 +1,9 @@
 package com.flykhan.openclash
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestNotificationPermission()
 
         // 调试用：允许 chrome://inspect 附加
         WebView.setWebContentsDebuggingEnabled(true)
@@ -94,6 +98,13 @@ class MainActivity : AppCompatActivity() {
      * 部分 ROM 的 WebView 上回调不到前端（消息发出去了但页面收不到）。
      * 改用 addJavascriptInterface + evaluateJavascript 手动回调，路径更直白。
      */
+    /** Android 13+ 需要运行时申请通知权限，否则前台服务的通知不显示 */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+    }
+
     private fun loadSecureConfig() {
         lifecycleScope.launch(Dispatchers.IO) {
             val cfg = AppConfigStore.load(this@MainActivity)

@@ -39,7 +39,15 @@ class NodeWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        appWidgetIds.forEach { id -> refresh(context, appWidgetManager, id) }
+        // onUpdate 同样跑在主线程，也必须走 goAsync，不能直接挂起
+        runGuarded(context) {
+            appWidgetIds.forEach { id ->
+                try {
+                    refresh(context, appWidgetManager, id)
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -202,7 +210,10 @@ class NodeWidgetProvider : AppWidgetProvider() {
             if (!ok) {
                 render(
                     context, manager, widgetId,
-                    state.copy(status = Status.ERROR, message = MSG_SWITCH_FAILED)
+                    state.copy(
+                        status = Status.ERROR,
+                        message = context.getString(R.string.widget_switch_failed)
+                    )
                 )
                 return
             }
@@ -373,8 +384,9 @@ class NodeWidgetProvider : AppWidgetProvider() {
     /**
      * 节点行：`🟢 香港 01 · 128ms`
      *
-     * 不用 emoji 表示状态，是因为部分国产 ROM 的 Launcher 对 RemoteViews
-     * 里的彩色 emoji 渲染不一致；这里用「圆点 + 文本」的纯文本方案更稳。
+     * 前缀用 emoji 区分状态：测出延迟是 🟢，没测过是 🔰。
+     * 没有走 ImageView，是因为节点名本身是变长的，混排 emoji 比
+     * 再摆一个图标 View 更省横向空间，也不用多引一套图标资源。
      */
     private fun nodeLine(nodeName: String?, delayMs: Int?, suffix: String?): String {
         val sb = StringBuilder()
@@ -500,8 +512,8 @@ class NodeWidgetProvider : AppWidgetProvider() {
      * goAsync + 10 秒硬超时。
      *
      * `withTimeoutOrNull` 只能中断挂起点，OkHttp 的阻塞 IO 不响应取消，
-     * 但至少能保证 [PendingResult.finish] 一定被调用，广播不会一直挂着
-     * 把进程钉住。
+     * 但至少能保证 `PendingResult.finish()` 一定被调用，广播不会一直挂着
+     * 把进程钉住。finish() 在 finally 里，任何路径都会走到。
      */
     private fun runGuarded(context: Context, block: suspend () -> Unit) {
         val pending = goAsync()
