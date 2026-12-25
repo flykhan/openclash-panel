@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  桌面小组件布局（4x2）。
+
+  只能使用 RemoteViews 支持的 View：LinearLayout / TextView / Button / ImageView
+  等。这里刻意避开 ConstraintLayout 与自定义 View，否则 AppWidgetHost
+  在 apply() 时会直接抛异常。
+
+  颜色直接写死而不引用 @color，是为了不往 values 里加新颜色资源
+  （小组件只允许新增 widget_strings.xml 一个 values 文件）。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <!-- 标题行：左标题，右「刷新」 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="@string/widget_title"
+            android:textColor="#e6e6f0"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/widget_btn_refresh"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@null"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:text="@string/widget_refresh"
+            android:textAllCaps="false"
+            android:textColor="#6366f1"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 策略组名（12sp，次要信息） -->
+    <TextView
+        android:id="@+id/widget_group"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/widget_group_placeholder"
+        android:textColor="#9a9ab0"
+        android:textSize="12sp" />
+
+    <!-- 当前节点 + 延迟（16sp，主体信息） -->
+    <TextView
+        android:id="@+id/widget_node"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:gravity="center_vertical"
+        android:maxLines="2"
+        android:text="@string/widget_node_placeholder"
+        android:textColor="#e6e6f0"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <!-- 底部操作行：上一个 / 下一个 / 测速 -->
+    <LinearLayout
+        android:id="@+id/widget_actions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/widget_btn_prev"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@null"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:text="@string/widget_prev"
+            android:textAllCaps="false"
+            android:textColor="#e6e6f0"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/widget_btn_next"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@null"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:text="@string/widget_next"
+            android:textAllCaps="false"
+            android:textColor="#e6e6f0"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/widget_btn_speed"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@null"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:text="@string/widget_speedtest"
+            android:textAllCaps="false"
+            android:textColor="#6366f1"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>

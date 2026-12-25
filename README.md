@@ -1,95 +1,121 @@
 # OpenClash Panel
 
-一个安卓 App，用来在手机上管理路由器上的 [OpenClash](https://github.com/vernesong/OpenClash)（Mihomo / Clash Meta 内核）。
+[![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84.svg)]()
+[![Mihomo](https://img.shields.io/badge/Mihomo-v1.19%2B-blue.svg)]()
 
-核心卖点：**不用每次重新登录**。配置存本机，一次填好，之后打开就能用。
+An Android app to control [OpenClash](https://github.com/vernesong/OpenClash) (Mihomo / Clash Meta) on your router — **without ever re-logging in**.
 
----
-
-## 为什么不用 LuCI 网页
-
-OpenClash 的网页管理界面（LuCI）有两个问题：
-
-1. **会话会过期**。LuCI 的登录态是 rpcd 进程内存里的一个会话，默认 3600 秒滑动过期，路由器重启全部失效。套壳网页的话，用户会反复遇到「Cookie 掉了，请重新登录」。
-2. **LuCI 里根本没有「切换节点」这个功能**。节点选择发生在 Mihomo 内核的 RESTful API 上，LuCI 只负责配置和模式。
-
-所以这个 App 走的是另一条路：
-
-- **代理相关**（切节点、连接、规则、日志、流量）→ 直连 Mihomo 的 9090 端口
-- **订阅相关**（更新订阅、切换配置、查用量）→ SSH 执行 OpenClash 的脚本
-
-9090 的认证是一个**静态密钥**，不失效、不轮换，所以不存在「登录过期」这回事。
+[简体中文](README.zh-CN.md)
 
 ---
 
-## 功能
+## Why not just use LuCI?
 
-### 已实现
+OpenClash's web UI (LuCI) has two problems:
 
-| 模块 | 功能 |
-|---|---|
-| **代理** | 策略组列表、展开节点、点击切换、单节点测速、组级一键测速、全部测速（并发限 5，按延迟着色） |
-| **状态** | 连接列表（3 秒刷新，可断开单条/全部）、规则查询（支持搜索）、实时日志（WebSocket）、流量曲线（WebSocket + canvas） |
-| **订阅** | 订阅列表、新增/编辑/删除订阅、触发更新、查用量与到期、切换配置文件 |
-| **设置** | 路由器地址、端口、Dashboard Secret、SSH 凭据，本地持久化 |
-| **体验** | 下拉刷新、深色主题、移动端适配、崩溃日志落盘 |
+1. **Sessions expire.** LuCI keeps your login in rpcd's memory with a 3600-second sliding timeout, and a router reboot wipes everything. Wrap it in a WebView and you get "your cookie expired, please log in again" — forever.
+2. **LuCI has no "switch node" feature at all.** Node selection happens in Mihomo's RESTful API; LuCI only handles config and mode.
 
-### 规划中
+So this app takes a different route:
 
-见 [ROADMAP.md](ROADMAP.md)。
+- **Proxy stuff** (switch nodes, connections, rules, logs, traffic) → straight to Mihomo's port 9090
+- **Subscription stuff** (update subscriptions, switch configs) → SSH into the router and run OpenClash's scripts
+
+Port 9090 authenticates with a **static secret**. No TTL, no rotation, no expiry — so "login expired" simply doesn't exist.
 
 ---
 
-## 安装
+## Screenshots
 
-从 Releases 下载 `OpenClashPanel-*.apk`，允许安装未知来源后直接装。
+<table>
+<tr>
+<td align="center"><b>Proxies</b><br><img src="docs/images/proxy-groups.png" width="260"></td>
+<td align="center"><b>Connections</b><br><img src="docs/images/connections.png" width="260"></td>
+<td align="center"><b>Settings</b><br><img src="docs/images/settings.png" width="260"></td>
+</tr>
+</table>
 
-要求 Android 8.0（API 26）及以上。
-
----
-
-## 配置
-
-首次打开会进入设置页，填三项：
-
-### 1. Mihomo API 地址与密钥
-
-- **地址**：路由器的局域网 IP
-- **端口**：默认 `9090`
-- **Dashboard Secret**：
-  LuCI → `服务` → `OpenClash` → `插件设置` → `外部控制` 标签页
-  （英文界面叫 `Dashboard Settings`）
-
-填完可以点「测试连接」验证。
-
-### 2. SSH 凭据（可选）
-
-只有要用「订阅管理」才需要：
-
-- 用户名：通常 `root`
-- 端口：`22`
-- 密码：路由器的 root 密码
-
-不填也能用代理和状态功能。
+> Screenshots are generated against a mock server (`tools/mock-server.py`) with sample data only.
 
 ---
 
-## 构建
+## Features
 
-需要：
+### Proxy
+- Strategy group list, tap to expand, tap a node to switch
+- Per-node latency test, one-tap group test, test-all
+- Concurrency capped at 5, colour-coded by latency (green < 100ms, yellow < 300ms, orange ≥ 300ms, grey = timeout)
 
-- JDK 17 及以上（实测 21）
-- Android SDK，compileSdk 37
-- Gradle（项目自带 wrapper）
+### Status
+- Live connections (3s refresh), kill one or all
+- Rule lookup with search
+- Live logs over WebSocket
+- Traffic graph over WebSocket (canvas)
+
+### Subscriptions *(requires SSH)*
+- List / create / edit / delete subscriptions
+- Trigger an update, check remaining quota and expiry
+- Switch between downloaded config files
+
+### Settings
+- Router address, port, Dashboard Secret, SSH credentials
+- Persisted locally (Keystore-encrypted storage is implemented, wiring in progress)
+
+### UX
+- Pull-to-refresh, dark theme, mobile-first layout
+- Crash logs written to disk (for ROMs that block `adb logcat`)
+
+---
+
+## Install
+
+Grab `OpenClashPanel-*.apk` from [Releases](https://github.com/flykhan/openclash-panel/releases) and allow unknown sources.
+
+Requires Android 8.0 (API 26) or newer.
+
+---
+
+## Setup
+
+On first launch you land on the settings page.
+
+### 1. Mihomo API address and secret
+
+- **Address** — your router's LAN IP
+- **Port** — `9090` by default
+- **Dashboard Secret** — LuCI → `Services` → `OpenClash` → `Plugin Settings` → `Dashboard Settings` tab
+
+Tap **Test connection** to verify.
+
+### 2. SSH credentials (optional)
+
+Only needed for subscription management:
+
+- Username: usually `root`
+- Port: `22`
+- Password: your router's root password
+
+Without SSH you still get proxies and status.
+
+---
+
+## Build
+
+Requires:
+
+- JDK 17+ (tested on 21)
+- Android SDK with compileSdk 37
+- Gradle (wrapper included)
 
 ```bash
-./gradlew assembleDebug      # 调试包
-./gradlew assembleRelease    # 发布包（需要签名配置）
+./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
-### 签名
+### Signing
 
-release 构建需要 `keystore.properties`（不入库）：
+`assembleRelease` needs `keystore.properties` (not committed):
 
 ```properties
 storeFile=/path/to/your.jks
@@ -98,69 +124,84 @@ keyAlias=your-alias
 keyPassword=******
 ```
 
-没有这个文件时，`assembleRelease` 会产出未签名包。
+Without it you get an unsigned APK.
 
 ---
 
-## 项目结构
+## Project layout
 
 ```
 app/src/main/
 ├── java/com/flykhan/openclash/
-│   ├── MainActivity.kt      WebView 宿主 + JS 桥
-│   ├── SshRunner.kt         SSH 命令执行（mwiede/jsch）
-│   ├── SecureStore.kt       Keystore 加密存储（已实现，待接线）
-│   └── CrashApp.kt          崩溃日志落盘
+│   ├── MainActivity.kt      WebView host + JS bridge
+│   ├── SshRunner.kt         SSH command runner (mwiede/jsch)
+│   ├── SecureStore.kt       Keystore-encrypted storage
+│   ├── CrashApp.kt          Crash log to disk
+│   └── core/
+│       ├── MihomoClient.kt  Native Mihomo API client
+│       └── AppConfigStore.kt
 └── assets/web/
     ├── index.html
-    ├── app.js               路由、API、SSH 桥
-    ├── page-proxy.js        代理页
-    ├── page-net.js          状态页
-    ├── page-sub.js          订阅页
-    ├── page-settings.js     设置页
+    ├── app.js               Routing, API, SSH bridge
+    ├── page-proxy.js        Proxies
+    ├── page-net.js          Status
+    ├── page-sub.js          Subscriptions
+    ├── page-settings.js     Settings
     └── style.css
 ```
 
 ---
 
-## 已知限制
+## Known limitations
 
-- **配置目前存在 WebView localStorage，明文**。`SecureStore`（Keystore 加密）已经写好但还没接线，计划中。
-- **SSH 主机密钥不校验**（`StrictHostKeyChecking=no`）。局域网自用可接受，跨网使用请自行评估。
-- **SSH 每次命令新建连接**，没有连接复用。
-- **策略组筛选偏严**：只显示有 `now` 字段且 `all` 非空的组。如果某个策略组类型不暴露 `all`，会被一起过滤掉。
-- **订阅地址脱敏只保留前 40 字符**。
-- **切节点没有二次确认**，点错会直接生效。
-- **`/rules` 返回体可能到 2 MB**，规则页只渲染前 100 条 + 加载更多。
-- **release 未开混淆**。
-
----
-
-## 安全提示
-
-- `Dashboard Secret` 等同于密码，拿到它就能切节点、看连接记录（含访问过的域名）、改配置。
-- 9090 端口默认对局域网开放。如果你的网络里有不可信设备，考虑改端口或者加防火墙规则。
-- 不要把 `Dashboard Secret` 或 SSH 密码提交到任何仓库。
+- **Config is still plaintext** in WebView localStorage. `SecureStore` (Keystore AES-GCM) is implemented but not yet wired up.
+- **SSH host key is not verified** (`StrictHostKeyChecking=no`). Fine on a trusted LAN; evaluate before using across networks.
+- **No SSH connection reuse** — every command opens a new session.
+- **Group filtering is strict**: only groups with a `now` field and a non-empty `all` list are shown.
+- **Subscription URLs are masked** to the first 40 characters.
+- **No confirmation before switching nodes.**
+- **`/rules` can be 2 MB+**; the rules page renders the first 100 with "load more".
+- **Release build is not minified.**
 
 ---
 
-## 开发
+## Security
 
-端到端验证脚本（会真实切节点再切回）：
+- `Dashboard Secret` is as sensitive as a password: whoever holds it can switch nodes, read your connection log (including visited domains), and change config.
+- Port 9090 is open to the LAN by default. If untrusted devices share your network, change the port or add firewall rules.
+- Never commit your `Dashboard Secret` or SSH password.
+
+---
+
+## Development
+
+End-to-end check (it really switches nodes and switches back):
 
 ```bash
 ROUTER_HOST=192.168.1.1 \
-API_SECRET=你的密钥 \
+API_SECRET=your-secret \
 tools/e2e-test.sh
+```
+
+Screenshots for the README:
+
+```bash
+python3 tools/mock-server.py 8899   # serves fake data
 ```
 
 ---
 
-## 致谢
+## Roadmap
 
-- [OpenClash](https://github.com/vernesong/OpenClash) — 路由器上的代理管理插件
-- [Mihomo](https://github.com/MetaCubeX/mihomo) — Clash Meta 内核
-- [mwiede/jsch](https://github.com/mwiede/jsch) — SSH 库（JSch 的维护分支）
+See [ROADMAP.md](ROADMAP.md).
+
+---
+
+## Credits
+
+- [OpenClash](https://github.com/vernesong/OpenClash)
+- [Mihomo](https://github.com/MetaCubeX/mihomo)
+- [mwiede/jsch](https://github.com/mwiede/jsch)
 
 ---
 

@@ -63,4 +63,7 @@ dependencies {
     // sshj 在 Android 上走 Keystore 生成 DH/EC 临时密钥会炸，换 mwiede/jsch
     // （JSCh 的维护分支，自带 X25519/Ed25519 实现，不依赖 JCE provider）
     implementation("com.github.mwiede:jsch:0.2.21")
+    // 原生侧 HTTP / WebSocket 客户端
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

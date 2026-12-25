@@ -12,7 +12,12 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.flykhan.openclash.core.AppConfigStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -76,6 +81,9 @@ class MainActivity : AppCompatActivity() {
 
         setupBridge()
 
+        // 从 Keystore 加密存储里读配置，注入给前端（替代 localStorage 明文）
+        loadSecureConfig()
+
         setContentView(webView)
     }
 
@@ -86,6 +94,27 @@ class MainActivity : AppCompatActivity() {
      * 部分 ROM 的 WebView 上回调不到前端（消息发出去了但页面收不到）。
      * 改用 addJavascriptInterface + evaluateJavascript 手动回调，路径更直白。
      */
+    private fun loadSecureConfig() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val cfg = AppConfigStore.load(this@MainActivity)
+            if (!AppConfigStore.isUsable(cfg)) return@launch
+            val json = JSONObject()
+                .put("host", cfg.host)
+                .put("port", cfg.port)
+                .put("secret", cfg.apiSecret)
+                .put("sshUser", cfg.sshUser)
+                .put("sshPort", cfg.sshPort)
+                .put("sshPassword", cfg.sshPassword)
+                .toString()
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(
+                    "window.__ocInitConfig && window.__ocInitConfig($json)",
+                    null
+                )
+            }
+        }
+    }
+
     @SuppressLint("JavascriptInterface")
     private fun setupBridge() {
         webView.addJavascriptInterface(object {
@@ -103,6 +132,44 @@ class MainActivity : AppCompatActivity() {
                             "window.__ocSshReply && window.__ocSshReply($json)",
                             null
                         )
+                    }
+                }
+            }
+
+            // 前端保存配置 → 写进 Keystore 加密存储
+            @JavascriptInterface
+            fun saveConfig(json: String) {
+                executor.execute {
+                    try {
+                        val o = JSONObject(json)
+                        val cfg = com.flykhan.openclash.SecureStore.AppConfig(
+                            host = o.optString("host"),
+                            port = o.optString("port", "9090"),
+                            apiSecret = o.optString("secret"),
+                            sshUser = o.optString("sshUser", "root"),
+                            sshPort = o.optString("sshPort", "22"),
+                            sshPassword = o.optString("sshPassword")
+                        )
+                        kotlinx.coroutines.runBlocking {
+                            AppConfigStore.save(this@MainActivity, cfg)
+                        }
+                        dbg("config saved: host=" + cfg.host)
+                    } catch (e: Exception) {
+                        dbg("saveConfig failed: " + e)
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun clearConfig() {
+                executor.execute {
+                    try {
+                        kotlinx.coroutines.runBlocking {
+                            AppConfigStore.clear(this@MainActivity)
+                        }
+                        dbg("config cleared")
+                    } catch (e: Exception) {
+                        dbg("clearConfig failed: " + e)
                     }
                 }
             }
