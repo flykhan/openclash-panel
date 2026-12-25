@@ -24,14 +24,6 @@ class HistoryDatabase internal constructor(
     internal val helper: Helper
 ) {
 
-    /** 临时调试用：DAO 内部的执行轨迹（设备上看不到 logcat 时用） */
-    internal object DebugTrace {
-        private val buf = StringBuilder()
-        @Synchronized fun add(s: String) { buf.append(s).append('\n') }
-        @Synchronized fun dump(): String = buf.toString()
-        @Synchronized fun clear() { buf.setLength(0) }
-    }
-
     /** 拿 DAO。所有方法都自带 `Dispatchers.IO` 的调用方约束（见 [HistoryRecorder]）。 */
     fun dao(): HistoryDao = Dao(helper)
 
@@ -70,18 +62,11 @@ class HistoryDatabase internal constructor(
             }
         }
 
-        /**
-         * 指定库文件名单独开一个实例（不进单例缓存）。
-         * 给测试用：可以建 `history_verify.db` 这种临时库，不碰正式的 `history.db`。
-         */
-        fun create(context: Context, name: String): HistoryDatabase =
-            HistoryDatabase(context.applicationContext, Helper(context.applicationContext, name))
     }
 
     /* ---------------- SQLiteOpenHelper ---------------- */
 
-    internal class Helper(context: Context, name: String = DB_NAME) :
-        SQLiteOpenHelper(context, name, null, DB_VERSION) {
+    internal class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
         override fun onConfigure(db: SQLiteDatabase) {
             // 外键暂时没用上，但先打开，以后加约束不至于改行为
@@ -148,7 +133,6 @@ class HistoryDatabase internal constructor(
             db.beginTransaction()
             try {
                 for (r in rows) {
-                    DebugTrace.add(">> r=$r")
                     val cv = ContentValues()
                     cv.put("sampledAt", r.sampledAt)
                     cv.put("routerId", r.routerId)
@@ -185,31 +169,27 @@ class HistoryDatabase internal constructor(
                     cv.put("upload", r.upload)
                     cv.put("download", r.download)
                     cv.put("samples", r.samples)
-                    db.insertWithOnConflict("daily_aggregate", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-                    DebugTrace.add("   inserted cv=$cv")
-                    val dbg1 = db.rawQuery(
-                        "SELECT id, upload, download, samples FROM daily_aggregate WHERE dayStart=? AND routerId=? AND dimType=? AND dimValue=?",
-                        arrayOf(r.dayStart.toString(), r.routerId, r.dimType, r.dimValue)
-                    ).use { c -> buildString { while (c.moveToNext()) append("[").append(c.getLong(0)).append(",").append(c.getLong(1)).append(",").append(c.getLong(2)).append(",").append(c.getInt(3)).append("]") } }
-                    // 已存在就累加（SQLite 3.24+ 的 upsert 语法在 Android 26 上不可用，所以手写 UPDATE）
-                    db.execSQL(
-                        """
-                        UPDATE daily_aggregate
-                           SET upload   = upload   + ?,
-                               download = download + ?,
-                               samples  = samples  + ?
-                         WHERE dayStart = ? AND routerId = ? AND dimType = ? AND dimValue = ?
-                        """.trimIndent(),
-                        arrayOf(
-                            r.upload, r.download, r.samples,
-                            r.dayStart, r.routerId, r.dimType, r.dimValue
-                        )
+                    // 第一次落这个格子：直接插入，值已经是对的
+                    val inserted = db.insertWithOnConflict(
+                        "daily_aggregate", null, cv, SQLiteDatabase.CONFLICT_IGNORE
                     )
-                    val dbg2 = db.rawQuery(
-                        "SELECT id, upload, download, samples FROM daily_aggregate WHERE dayStart=? AND routerId=? AND dimType=? AND dimValue=?",
-                        arrayOf(r.dayStart.toString(), r.routerId, r.dimType, r.dimValue)
-                    ).use { c -> buildString { while (c.moveToNext()) append("[").append(c.getLong(0)).append(",").append(c.getLong(1)).append(",").append(c.getLong(2)).append(",").append(c.getInt(3)).append("]") } }
-                    DebugTrace.add("dim=${r.dimType}/${r.dimValue} in=${r.upload},${r.download},${r.samples} afterInsert=$dbg1 afterUpdate=$dbg2")
+                    // 已存在（返回 -1）：累加。SQLite 3.24+ 的 upsert 语法在 Android 26 上不可用，
+                    // 所以手写 UPDATE。只有插入被忽略时才 UPDATE，否则新行会被算两遍。
+                    if (inserted == -1L) {
+                        db.execSQL(
+                            """
+                            UPDATE daily_aggregate
+                               SET upload   = upload   + ?,
+                                   download = download + ?,
+                                   samples  = samples  + ?
+                             WHERE dayStart = ? AND routerId = ? AND dimType = ? AND dimValue = ?
+                            """.trimIndent(),
+                            arrayOf<Any?>(
+                                r.upload, r.download, r.samples,
+                                r.dayStart, r.routerId, r.dimType, r.dimValue
+                            )
+                        )
+                    }
                 }
                 db.setTransactionSuccessful()
             } finally {

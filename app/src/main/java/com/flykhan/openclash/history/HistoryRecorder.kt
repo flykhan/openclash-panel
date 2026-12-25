@@ -35,8 +35,8 @@ class HistoryRecorder(private val context: Context) {
     private val lock = Any()
 
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -158,8 +158,28 @@ class HistoryRecorder(private val context: Context) {
         }
     }
 
-    /** 拉 /connections 并解析成轻量结构（internal 便于测试） */
+    /**
+     * 拉 /connections，网络类失败自动重试一次。
+     *
+     * 真机上遇到过：App 刚启动、WiFi 还没完全就绪时第一次连接会 8 秒超时，
+     * 隔几秒再试就通。认证错误和 HTTP 错误不重试（重试也不会变好）。
+     */
     internal fun fetchConnections(host: String, port: String, secret: String): List<RawConnection> {
+        var last: HistoryException? = null
+        for (attempt in 0..1) {
+            try {
+                return fetchConnectionsOnce(host, port, secret)
+            } catch (e: HistoryException) {
+                val retryable = e.error == HistoryError.NETWORK
+                if (!retryable || attempt == 1) throw e
+                last = e
+                try { Thread.sleep(1500) } catch (_: InterruptedException) { }
+            }
+        }
+        throw last ?: HistoryException(HistoryError.NETWORK, "拉取连接失败")
+    }
+
+    private fun fetchConnectionsOnce(host: String, port: String, secret: String): List<RawConnection> {
         val url = "http://$host:$port/connections"
         val request = Request.Builder()
             .url(url)
