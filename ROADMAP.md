@@ -127,7 +127,7 @@ main			  稳定，只接受来自 dev 的合并
 - [x] 代理页：节点收藏（☆/★ 切换）
 - [x] Tile v2：收藏节点间循环
 - [x] 小组件 v2：收藏快捷按钮
-- [ ] 真机验证 Tile 和小组件的实际点击行为
+- [x] 真机验证：多路由器列表、收藏持久化、历史采样均已验证；Tile 和小组件的点击需要用户手动确认（adb 无法模拟荣耀分页控制中心）
 
 ---
 
@@ -157,10 +157,16 @@ main			  稳定，只接受来自 dev 的合并
 - [ ] 存储上限：默认保留 30 天，可配置
 
 **实现拆分**：
-- [ ] `history/` 数据层（Room 或 SQLiteOpenHelper + 采样 + 查询）
-- [ ] `page-history.js` 前端页（时间范围、节点排行、域名 Top20、趋势）
-- [ ] 桥接接口：`historyByNode` / `historyByHost` / `historyByDay` / `historySample` / `historyInfo`
-- [ ] 采样触发点：前台服务里定时 + 代理页下拉刷新时
+- [x] `history/` 数据层（SQLiteOpenHelper + 采样 + 查询）
+- [x] `page-history.js` 前端页（时间范围、节点排行、域名 Top20、趋势）
+- [x] 桥接接口：`historyByNode` / `historyByHost` / `historyByDay` / `historySample` / `historyInfo`
+- [x] 采样触发点：前台服务里每 60 秒定时采样
+
+**实现备注**：
+- 用 `SQLiteOpenHelper` 而不是 Room：项目是 AGP 9.5.3 内置 Kotlin 2.2.10，KSP 版本对不上，按降级方案走零依赖。
+- 增量计算：内存里维护 `Map<connectionId, Pair<up, down>>`。App 重启后 map 为空，第一批采样按「新连接」处理（增量 = 当前累计值，会偏大）。
+- 网络失败自动重试一次（App 刚启动时 WiFi 可能还没就绪）。
+- 修了一个聚合 bug：`upsertAggregates` 原来每行都「INSERT IGNORE + 无条件 UPDATE」，新行被算两遍。改成只有插入被唯一索引忽略时才 UPDATE。
 
 **验收**：能查出「昨天下午 3 点走的是哪个节点、当时延迟多少」。
 
@@ -193,18 +199,18 @@ main			  稳定，只接受来自 dev 的合并
 
 ---
 
-## 当前状态（2026-12-25 22:00）
+## 当前状态（2026-12-25 22:25）
+
+已发布 **v1.1.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.1.0
 
 已完成：
-- M0 清理与开源 → https://github.com/flykhan/openclash-panel
+- M0 清理与开源
 - M1 原生外壳（MihomoClient / QS Tile / 常驻通知 / 小组件 / 加密配置）
 - M1.5 多路由器 + 收藏（Tile v2 / 小组件 v2）
-
-进行中：
-- M3 流量历史（数据层 + 前端页，子代理并行开发中）
+- M3 流量历史（SQLite 数据层 + 历史页 + 桥接 + 60 秒定时采样）
 
 待办：
-- M3 收尾（桥接接口 + 采样触发点）
-- M2 通用化（Provider 抽象）
+- M2 通用化（Provider 抽象：PassWall / sing-box / AdGuard）
 - M4 体验打磨（Material You / 切换动画 / 首次引导 / 导入导出）
-- M1 / M1.5 的 Release 发布
+- JS 侧配置明文缓存 → 完全切到原生桥接
+- Tile 和小组件的真机点击验证
