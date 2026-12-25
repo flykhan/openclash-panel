@@ -110,10 +110,14 @@ class Verify {
             DailyAggregate(dayStart = today, routerId = "r1", dimType = AggDim.ALL, dimValue = AggDim.ALL_VALUE, upload = 100, download = 1000, samples = 1)
         )
         lines.append("DEBUG before upsert rows=").append(dumpAgg(helper)).append("\n")
+        HistoryDatabase.DebugTrace.clear()
         dao.upsertAggregates(aggs)
         lines.append("DEBUG after 1st  rows=").append(dumpAgg(helper)).append("\n")
+        lines.append("DEBUG trace1=\n").append(HistoryDatabase.DebugTrace.dump()).append("\n")
+        HistoryDatabase.DebugTrace.clear()
         dao.upsertAggregates(aggs) // 再来一遍，应该翻倍
         lines.append("DEBUG after 2nd  rows=").append(dumpAgg(helper)).append("\n")
+        lines.append("DEBUG trace2=\n").append(HistoryDatabase.DebugTrace.dump()).append("\n")
         val raw = helper.readableDatabase.rawQuery(
             "SELECT upload, download, samples FROM daily_aggregate WHERE dayStart=? AND routerId='r1' AND dimType='node' AND dimValue='香港01'",
             arrayOf(today.toString())

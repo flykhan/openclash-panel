@@ -24,6 +24,14 @@ class HistoryDatabase internal constructor(
     internal val helper: Helper
 ) {
 
+    /** 临时调试用：DAO 内部的执行轨迹（设备上看不到 logcat 时用） */
+    internal object DebugTrace {
+        private val buf = StringBuilder()
+        @Synchronized fun add(s: String) { buf.append(s).append('\n') }
+        @Synchronized fun dump(): String = buf.toString()
+        @Synchronized fun clear() { buf.setLength(0) }
+    }
+
     /** 拿 DAO。所有方法都自带 `Dispatchers.IO` 的调用方约束（见 [HistoryRecorder]）。 */
     fun dao(): HistoryDao = Dao(helper)
 
@@ -140,7 +148,7 @@ class HistoryDatabase internal constructor(
             db.beginTransaction()
             try {
                 for (r in rows) {
-                    android.util.Log.d("HistoryDaoDbg", ">> r=$r")
+                    DebugTrace.add(">> r=$r")
                     val cv = ContentValues()
                     cv.put("sampledAt", r.sampledAt)
                     cv.put("routerId", r.routerId)
@@ -178,7 +186,7 @@ class HistoryDatabase internal constructor(
                     cv.put("download", r.download)
                     cv.put("samples", r.samples)
                     db.insertWithOnConflict("daily_aggregate", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-                    android.util.Log.d("HistoryDaoDbg", "   inserted? cv=$cv")
+                    DebugTrace.add("   inserted cv=$cv")
                     val dbg1 = db.rawQuery(
                         "SELECT id, upload, download, samples FROM daily_aggregate WHERE dayStart=? AND routerId=? AND dimType=? AND dimValue=?",
                         arrayOf(r.dayStart.toString(), r.routerId, r.dimType, r.dimValue)
@@ -201,7 +209,7 @@ class HistoryDatabase internal constructor(
                         "SELECT id, upload, download, samples FROM daily_aggregate WHERE dayStart=? AND routerId=? AND dimType=? AND dimValue=?",
                         arrayOf(r.dayStart.toString(), r.routerId, r.dimType, r.dimValue)
                     ).use { c -> buildString { while (c.moveToNext()) append("[").append(c.getLong(0)).append(",").append(c.getLong(1)).append(",").append(c.getLong(2)).append(",").append(c.getInt(3)).append("]") } }
-                    android.util.Log.d("HistoryDaoDbg", "dim=${r.dimType}/${r.dimValue} in=${r.upload},${r.download},${r.samples} afterInsert=$dbg1 afterUpdate=$dbg2")
+                    DebugTrace.add("dim=${r.dimType}/${r.dimValue} in=${r.upload},${r.download},${r.samples} afterInsert=$dbg1 afterUpdate=$dbg2")
                 }
                 db.setTransactionSuccessful()
             } finally {

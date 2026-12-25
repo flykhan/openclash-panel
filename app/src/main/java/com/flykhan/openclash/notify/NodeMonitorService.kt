@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,6 +36,9 @@ class NodeMonitorService : Service() {
 
     /** 切换 / 测速的一次性任务 */
     private var actionJob: Job? = null
+
+    /** 流量历史采样任务 */
+    private var historyJob: Job? = null
 
     private var upBytes: Long = 0L
     private var downBytes: Long = 0L
@@ -96,6 +100,7 @@ class NodeMonitorService : Service() {
             extraText = "已连接，等待流量数据…"
             pushNotification()
             observeTraffic()
+            startHistorySampling()
         }
         return START_STICKY
     }
@@ -118,6 +123,25 @@ class NodeMonitorService : Service() {
             } catch (_: Exception) {
             } finally {
                 runCatching { client.close() }
+            }
+        }
+    }
+
+    /**
+     * 定时采样流量历史。
+     * 每 60 秒一次，失败不影响通知本身。
+     */
+    private fun startHistorySampling() {
+        if (historyJob?.isActive == true) return
+        historyJob = scope.launch {
+            val recorder = com.flykhan.openclash.history.HistoryRecorder(this@NodeMonitorService)
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                try {
+                    kotlinx.coroutines.delay(60_000L)
+                    recorder.sample()
+                } catch (_: Throwable) {
+                    // 采样失败不能影响前台服务
+                }
             }
         }
     }
@@ -155,6 +179,7 @@ class NodeMonitorService : Service() {
     override fun onDestroy() {
         trafficJob?.cancel()
         actionJob?.cancel()
+        historyJob?.cancel()
         scope.cancel()
         started = false
         super.onDestroy()
