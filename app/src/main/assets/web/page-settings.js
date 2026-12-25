@@ -28,6 +28,13 @@
           <input id="f-sshpass" type="password" placeholder="路由器 root 密码" value="${window.OCApp.esc(c.sshPassword || '')}" autocapitalize="none">
         </div>
 
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:4px">常驻通知</div>
+          <div class="hint" style="margin-top:0">在通知栏显示当前节点和实时速度，可以直接切节点。</div>
+          <button class="btn ghost" data-act="start-monitor" style="margin-top:10px">开启常驻通知</button>
+          <button class="btn ghost" data-act="stop-monitor">关闭常驻通知</button>
+        </div>
+
         <button class="btn" data-act="save">保存</button>
         ${window.OCApp.cfg ? '<button class="btn ghost" data-act="test">测试连接</button>' : ''}
         ${window.OCApp.cfg ? '<button class="btn ghost" data-act="clear">清除全部配置</button>' : ''}
@@ -76,6 +83,32 @@
           } finally {
             test.disabled = false;
           }
+        });
+      }
+
+      const startMon = document.querySelector('[data-act="start-monitor"]');
+      if (startMon) {
+        startMon.addEventListener('click', () => {
+          try {
+            if (window.OCBridge && window.OCBridge.startMonitor) {
+              window.OCBridge.startMonitor();
+              window.OCApp.toast('已开启常驻通知');
+            } else {
+              window.OCApp.toast('当前环境不支持');
+            }
+          } catch (e) { window.OCApp.toast('开启失败: ' + e.message); }
+        });
+      }
+
+      const stopMon = document.querySelector('[data-act="stop-monitor"]');
+      if (stopMon) {
+        stopMon.addEventListener('click', () => {
+          try {
+            if (window.OCBridge && window.OCBridge.stopMonitor) {
+              window.OCBridge.stopMonitor();
+              window.OCApp.toast('已关闭');
+            }
+          } catch (e) { window.OCApp.toast('关闭失败: ' + e.message); }
         });
       }
 

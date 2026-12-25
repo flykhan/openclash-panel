@@ -58,20 +58,20 @@ class MainActivity : AppCompatActivity() {
                 // 小米等 ROM 禁用了 input tap 注入，只能靠这个驱动页面测试
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
-                    dbg("onPageFinished url=" + url)
-                    view.evaluateJavascript("location.search + '|' + document.querySelectorAll('[data-nav]').length + '|' + (window.__ocNav ? 'hasNav' : 'noNav')") { v ->
-                        dbg("pageState=" + v)
-                    }
-                    intent?.getStringExtra("js")?.let { js ->
-                        view.post { view.evaluateJavascript(js, null) }
-                    }
-                    // base64 版本，避免 shell 转义把 JS 搞坏
-                    intent?.getStringExtra("js_b64")?.let { b64 ->
-                        try {
-                            val js = String(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP), Charsets.UTF_8)
-                            view.post { view.evaluateJavascript(js, null) }
+                    // 调试注入只执行一次：执行完立刻清掉 extra，
+                    // 否则页面 reload 后会再次触发 onPageFinished，造成死循环
+                    val rawJs = intent?.getStringExtra("js")
+                    val b64 = intent?.getStringExtra("js_b64")
+                    if (rawJs != null || b64 != null) {
+                        intent?.removeExtra("js")
+                        intent?.removeExtra("js_b64")
+                        val js = rawJs ?: try {
+                            String(android.util.Base64.decode(b64!!, android.util.Base64.NO_WRAP), Charsets.UTF_8)
                         } catch (e: Exception) {
-                            dbg("js_b64 decode failed: " + e)
+                            null
+                        }
+                        if (js != null) {
+                            view.post { view.evaluateJavascript(js, null) }
                         }
                     }
                 }
@@ -168,6 +168,31 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         dbg("saveConfig failed: " + e)
                     }
+                }
+            }
+
+            @JavascriptInterface
+            fun startMonitor() {
+                try {
+                    val i = android.content.Intent(this@MainActivity, com.flykhan.openclash.notify.NodeMonitorService::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        startForegroundService(i)
+                    } else {
+                        startService(i)
+                    }
+                    dbg("monitor started")
+                } catch (e: Exception) {
+                    dbg("startMonitor failed: " + e)
+                }
+            }
+
+            @JavascriptInterface
+            fun stopMonitor() {
+                try {
+                    stopService(android.content.Intent(this@MainActivity, com.flykhan.openclash.notify.NodeMonitorService::class.java))
+                    dbg("monitor stopped")
+                } catch (e: Exception) {
+                    dbg("stopMonitor failed: " + e)
                 }
             }
 

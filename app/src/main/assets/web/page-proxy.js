@@ -229,6 +229,11 @@
 
   /* ---------- 页面接口 ---------- */
 
+  // 调试入口：排除点击层问题
+  window.__testNode = testNode;
+  window.__testGroup = testGroup;
+  window.__proxies = function () { return proxies; };
+
   window.PageProxy = {
     render: function () {
       if (loading) return '<div class="spinner">加载中…</div>';
