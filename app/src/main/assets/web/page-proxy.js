@@ -75,6 +75,40 @@
     return { fail: true, msg: (data && data.message) || '无延迟数据' };
   }
 
+  // 收藏：存在当前路由器的 profile.favorites 里，Tile 和小组件也读这个
+  function favorites() {
+    const r = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+    return (r && r.favorites) || [];
+  }
+
+  function isFav(name) {
+    return favorites().indexOf(name) !== -1;
+  }
+
+  async function toggleFav(name) {
+    const r = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+    if (!r) { window.OCApp.toast('请先在设置里添加路由器'); return; }
+    try {
+      await window.OCApp.bridgeCall('toggleFavorite', { profileId: r.id, node: name });
+      await window.OCApp.refreshRouters();
+      paintFav(name);
+      window.OCApp.toast(isFav(name) ? '已收藏' : '已取消收藏');
+    } catch (e) {
+      window.OCApp.toast('收藏失败: ' + e.message);
+    }
+  }
+
+  // 只更新收藏图标，不整页重渲染
+  function paintFav(name) {
+    document.querySelectorAll('.fav').forEach((el) => {
+      if (el.getAttribute('data-fav') !== name) return;
+      const on = isFav(name);
+      el.textContent = on ? '★' : '☆';
+      el.style.color = on ? '#fbbf24' : '#6b7280';
+      el.title = on ? '取消收藏' : '收藏';
+    });
+  }
+
   async function testNode(name) {
     if (!name) return;
     const ep = epoch;
@@ -229,6 +263,11 @@
 
   /* ---------- 页面接口 ---------- */
 
+  // 调试入口：排除点击层问题
+  window.__testNode = testNode;
+  window.__testGroup = testGroup;
+  window.__proxies = function () { return proxies; };
+
   window.PageProxy = {
     render: function () {
       if (loading) return '<div class="spinner">加载中…</div>';
@@ -276,6 +315,7 @@
                   <span class="nm">${window.OCApp.esc(n)}</span>
                   <span class="node-right" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                     ${delaySpan(n, g.name)}
+                    <span class="fav ${isFav(n) ? 'on' : ''}" data-fav="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}" title="${isFav(n) ? '取消收藏' : '收藏'}" style="cursor:pointer;font-size:16px;line-height:1;padding:2px 4px;color:${isFav(n) ? '#fbbf24' : '#6b7280'}">${isFav(n) ? '★' : '☆'}</span>
                     ${n === g.now ? '<span class="tick">✓</span>' : ''}
                   </span>
                 </div>
@@ -310,6 +350,14 @@
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
           testGroup(el.getAttribute('data-group-test'));
+        });
+      });
+
+      // 收藏（阻止冒泡，别触发节点切换）
+      document.querySelectorAll('.fav').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          toggleFav(el.getAttribute('data-fav'));
         });
       });
 

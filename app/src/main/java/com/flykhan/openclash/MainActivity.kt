@@ -1,6 +1,9 @@
 package com.flykhan.openclash
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,7 +15,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.flykhan.openclash.SecureStore
+import com.flykhan.openclash.core.AppConfigStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -27,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestNotificationPermission()
 
         // 调试用：允许 chrome://inspect 附加
         WebView.setWebContentsDebuggingEnabled(true)
@@ -49,20 +59,20 @@ class MainActivity : AppCompatActivity() {
                 // 小米等 ROM 禁用了 input tap 注入，只能靠这个驱动页面测试
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
-                    dbg("onPageFinished url=" + url)
-                    view.evaluateJavascript("location.search + '|' + document.querySelectorAll('[data-nav]').length + '|' + (window.__ocNav ? 'hasNav' : 'noNav')") { v ->
-                        dbg("pageState=" + v)
-                    }
-                    intent?.getStringExtra("js")?.let { js ->
-                        view.post { view.evaluateJavascript(js, null) }
-                    }
-                    // base64 版本，避免 shell 转义把 JS 搞坏
-                    intent?.getStringExtra("js_b64")?.let { b64 ->
-                        try {
-                            val js = String(android.util.Base64.decode(b64, android.util.Base64.NO_WRAP), Charsets.UTF_8)
-                            view.post { view.evaluateJavascript(js, null) }
+                    // 调试注入只执行一次：执行完立刻清掉 extra，
+                    // 否则页面 reload 后会再次触发 onPageFinished，造成死循环
+                    val rawJs = intent?.getStringExtra("js")
+                    val b64 = intent?.getStringExtra("js_b64")
+                    if (rawJs != null || b64 != null) {
+                        intent?.removeExtra("js")
+                        intent?.removeExtra("js_b64")
+                        val js = rawJs ?: try {
+                            String(android.util.Base64.decode(b64!!, android.util.Base64.NO_WRAP), Charsets.UTF_8)
                         } catch (e: Exception) {
-                            dbg("js_b64 decode failed: " + e)
+                            null
+                        }
+                        if (js != null) {
+                            view.post { view.evaluateJavascript(js, null) }
                         }
                     }
                 }
@@ -76,6 +86,9 @@ class MainActivity : AppCompatActivity() {
 
         setupBridge()
 
+        // 从 Keystore 加密存储里读配置，注入给前端（替代 localStorage 明文）
+        loadSecureConfig()
+
         setContentView(webView)
     }
 
@@ -86,6 +99,36 @@ class MainActivity : AppCompatActivity() {
      * 部分 ROM 的 WebView 上回调不到前端（消息发出去了但页面收不到）。
      * 改用 addJavascriptInterface + evaluateJavascript 手动回调，路径更直白。
      */
+    /** Android 13+ 需要运行时申请通知权限，否则前台服务的通知不显示 */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+    }
+
+    private fun loadSecureConfig() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            // 首次启动：把旧版单配置迁移成一台路由器
+            runCatching { AppConfigStore.migrateLegacy(this@MainActivity) }
+            val cfg = AppConfigStore.load(this@MainActivity)
+            if (!AppConfigStore.isUsable(cfg)) return@launch
+            val json = JSONObject()
+                .put("host", cfg.host)
+                .put("port", cfg.port)
+                .put("secret", cfg.apiSecret)
+                .put("sshUser", cfg.sshUser)
+                .put("sshPort", cfg.sshPort)
+                .put("sshPassword", cfg.sshPassword)
+                .toString()
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(
+                    "window.__ocInitConfig && window.__ocInitConfig($json)",
+                    null
+                )
+            }
+        }
+    }
+
     @SuppressLint("JavascriptInterface")
     private fun setupBridge() {
         webView.addJavascriptInterface(object {
@@ -103,6 +146,90 @@ class MainActivity : AppCompatActivity() {
                             "window.__ocSshReply && window.__ocSshReply($json)",
                             null
                         )
+                    }
+                }
+            }
+
+            // 前端保存配置 → 写进 Keystore 加密存储
+            @JavascriptInterface
+            fun saveConfig(json: String) {
+                executor.execute {
+                    try {
+                        val o = JSONObject(json)
+                        val cfg = com.flykhan.openclash.SecureStore.AppConfig(
+                            host = o.optString("host"),
+                            port = o.optString("port", "9090"),
+                            apiSecret = o.optString("secret"),
+                            sshUser = o.optString("sshUser", "root"),
+                            sshPort = o.optString("sshPort", "22"),
+                            sshPassword = o.optString("sshPassword")
+                        )
+                        kotlinx.coroutines.runBlocking {
+                            AppConfigStore.save(this@MainActivity, cfg)
+                        }
+                        dbg("config saved: host=" + cfg.host)
+                    } catch (e: Exception) {
+                        dbg("saveConfig failed: " + e)
+                    }
+                }
+            }
+
+            /**
+             * 统一桥接入口：前端一个 call(cmd, payload) 打进来，
+             * 原生在 IO 线程跑完再用 __ocBridgeReply 回调。
+             * 避免 addJavascriptInterface 同步阻塞主线程。
+             */
+            @JavascriptInterface
+            fun call(payload: String) {
+                executor.execute {
+                    val result = try {
+                        kotlinx.coroutines.runBlocking { handleBridgeCall(JSONObject(payload)) }
+                    } catch (e: Exception) {
+                        JSONObject().put("ok", false).put("error", e.message ?: e.toString())
+                    }
+                    dbg("bridge " + JSONObject(payload).optString("cmd") + " -> " + result.toString().take(300))
+                    val json = result.toString()
+                    mainHandler.post {
+                        webView.evaluateJavascript("window.__ocBridgeReply && window.__ocBridgeReply($json)", null)
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun startMonitor() {
+                try {
+                    val i = android.content.Intent(this@MainActivity, com.flykhan.openclash.notify.NodeMonitorService::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        startForegroundService(i)
+                    } else {
+                        startService(i)
+                    }
+                    dbg("monitor started")
+                } catch (e: Exception) {
+                    dbg("startMonitor failed: " + e)
+                }
+            }
+
+            @JavascriptInterface
+            fun stopMonitor() {
+                try {
+                    stopService(android.content.Intent(this@MainActivity, com.flykhan.openclash.notify.NodeMonitorService::class.java))
+                    dbg("monitor stopped")
+                } catch (e: Exception) {
+                    dbg("stopMonitor failed: " + e)
+                }
+            }
+
+            @JavascriptInterface
+            fun clearConfig() {
+                executor.execute {
+                    try {
+                        kotlinx.coroutines.runBlocking {
+                            AppConfigStore.clear(this@MainActivity)
+                        }
+                        dbg("config cleared")
+                    } catch (e: Exception) {
+                        dbg("clearConfig failed: " + e)
                     }
                 }
             }
@@ -131,6 +258,143 @@ class MainActivity : AppCompatActivity() {
             else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd")
         }
     }
+
+    /** 多路由器 + 收藏的桥接处理 */
+    private suspend fun handleBridgeCall(req: JSONObject): JSONObject {
+        val id = req.optString("id")
+        val cmd = req.optString("cmd")
+        fun ok(extra: JSONObject = JSONObject()) =
+            JSONObject().put("id", id).put("ok", true).also { base ->
+                extra.keys().forEach { k -> base.put(k, extra.get(k)) }
+            }
+
+        return when (cmd) {
+            "listProfiles" -> {
+                val arr = org.json.JSONArray()
+                AppConfigStore.listProfiles(this).forEach { arr.put(profileToJson(it)) }
+                val activeId = AppConfigStore.activeProfile(this)?.id ?: ""
+                ok(JSONObject().put("profiles", arr).put("activeId", activeId))
+            }
+            "saveProfile" -> {
+                val o = req.optJSONObject("profile") ?: JSONObject()
+                val p = SecureStore.RouterProfile(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    host = o.optString("host"),
+                    port = o.optString("port", "9090"),
+                    apiSecret = o.optString("apiSecret"),
+                    sshUser = o.optString("sshUser", "root"),
+                    sshPassword = o.optString("sshPassword"),
+                    sshPort = o.optString("sshPort", "22"),
+                    favorites = o.optJSONArray("favorites")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    } ?: emptyList()
+                )
+                val saved = AppConfigStore.saveProfile(this, p)
+                ok(JSONObject().put("profile", profileToJson(saved)))
+            }
+            "deleteProfile" -> {
+                AppConfigStore.deleteProfile(this, req.optString("id"))
+                ok()
+            }
+            "setActive" -> {
+                AppConfigStore.setActive(this, req.optString("id"))
+                ok()
+            }
+            "toggleFavorite" -> {
+                val p = AppConfigStore.toggleFavorite(this, req.optString("profileId"), req.optString("node"))
+                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
+                else ok(JSONObject().put("profile", profileToJson(p)))
+            }
+            "setFavorites" -> {
+                val nodes = req.optJSONArray("nodes")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                } ?: emptyList()
+                val p = AppConfigStore.setFavorites(this, req.optString("profileId"), nodes)
+                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
+                else ok(JSONObject().put("profile", profileToJson(p)))
+            }
+            "historyByNode" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byNode(
+                    this, routerId, req.optLong("since"), req.optLong("until")
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("node", it.node).put("upload", it.upload)
+                        .put("download", it.download).put("samples", it.samples))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historyByHost" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byHost(
+                    this, routerId, req.optLong("since"), req.optLong("until"), req.optInt("limit", 20)
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("host", it.host).put("upload", it.upload)
+                        .put("download", it.download).put("samples", it.samples))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historyByDay" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byDay(
+                    this, routerId, req.optInt("days", 7)
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("dayStart", it.dayStart).put("upload", it.upload)
+                        .put("download", it.download))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historySample" -> {
+                val r = com.flykhan.openclash.history.HistoryRecorder(this).sample()
+                ok(JSONObject()
+                    .put("newConnections", r.newConnections)
+                    .put("updatedConnections", r.updatedConnections)
+                    .put("totalUploadDelta", r.totalUploadDelta)
+                    .put("totalDownloadDelta", r.totalDownloadDelta)
+                    .put("dropped", r.dropped))
+            }
+            "historyInfo" -> {
+                val recorder = com.flykhan.openclash.history.HistoryRecorder(this)
+                val earliest = com.flykhan.openclash.history.HistoryQueriesFor.earliestSample(this)
+                val latest = com.flykhan.openclash.history.HistoryQueriesFor.latestSample(this)
+                ok(JSONObject()
+                    .put("sizeBytes", recorder.sizeBytes())
+                    .put("rowCount", recorder.sampleCount())
+                    .put("earliestSample", earliest ?: 0L)
+                    .put("latestSample", latest ?: 0L))
+            }
+            "migrateLegacy" -> {
+                AppConfigStore.migrateLegacy(this)
+                ok()
+            }
+            else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd: $cmd")
+        }
+    }
+
+    private fun profileToJson(p: SecureStore.RouterProfile): JSONObject =
+        JSONObject()
+            .put("id", p.id)
+            .put("name", p.name)
+            .put("host", p.host)
+            .put("port", p.port)
+            .put("apiSecret", p.apiSecret)
+            .put("sshUser", p.sshUser)
+            .put("sshPort", p.sshPort)
+            .put("sshPassword", p.sshPassword)
+            .put("favorites", org.json.JSONArray(p.favorites))
+            .put("displayName", p.displayName())
 
     private fun dbg(msg: String) {
         try {

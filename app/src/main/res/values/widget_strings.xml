@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件专用文案。独立成文件，不动 res/values/strings.xml。
+-->
+<resources>
+    <!-- 顶行 -->
+    <string name="widget_title">OC 面板</string>
+    <string name="widget_refresh">↻</string>
+    <string name="widget_group_placeholder">策略组 —</string>
+
+    <!-- 中行 -->
+    <string name="widget_node_placeholder">点击 ↻ 刷新节点</string>
+    <string name="widget_chip_placeholder">—</string>
+    <!-- 引号是为了保住前导空格，aapt2 默认会把它吃掉 -->
+    <string name="widget_delay_format">" · %1$dms"</string>
+    <string name="widget_fav_mark">✓</string>
+
+    <!-- 状态 -->
+    <string name="widget_unconfigured">未配置，点击打开 App</string>
+    <string name="widget_unreachable">连不上内核，点 ↻ 重试</string>
+    <string name="widget_unreachable_short">连不上</string>
+    <string name="widget_no_group">没有可用的策略组</string>
+    <string name="widget_refreshing">刷新中…</string>
+    <string name="widget_switching">切换中…</string>
+    <string name="widget_switch_failed">切换失败，点 ↻ 重试</string>
+
+    <!-- 底行 -->
+    <string name="widget_fav_empty">去收藏</string>
+    <string name="widget_more_format">+%1$d</string>
+
+    <string name="widget_description">显示收藏的常用节点，点一下直接切换</string>
+    <string name="widget_receiver_label">OC 面板小组件</string>
+</resources>

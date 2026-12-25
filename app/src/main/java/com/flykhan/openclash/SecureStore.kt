@@ -113,6 +113,44 @@ private val Context.ocSecureDataStore: DataStore<Preferences> by preferencesData
  */
 object SecureStore {
 
+    private const val KEY_PROFILES = "profiles_v1"
+    private const val KEY_ACTIVE_ID = "active_profile_id"
+
+    /** 一台路由器的完整配置。id 为空表示新建。 */
+    data class RouterProfile(
+        val id: String = "",
+        val name: String = "",
+        val host: String = "",
+        val port: String = "9090",
+        val apiSecret: String = "",
+        val sshUser: String = "root",
+        val sshPassword: String = "",
+        val sshPort: String = "22",
+        /** 收藏的节点名，Tile 和小组件用它做「一键切常用」 */
+        val favorites: List<String> = emptyList()
+    ) {
+        /** 配置是否完整到能连内核 */
+        fun isUsable(): Boolean = host.isNotBlank() && port.isNotBlank()
+
+        /** 展示名，没起名字就用地址 */
+        fun displayName(): String = name.ifBlank { host.ifBlank { "未命名路由器" } }
+
+        fun toAppConfig(): AppConfig = AppConfig(
+            host = host, port = port, apiSecret = apiSecret,
+            sshUser = sshUser, sshPassword = sshPassword, sshPort = sshPort
+        )
+
+        companion object {
+            fun fromAppConfig(cfg: AppConfig, id: String = "", name: String = ""): RouterProfile =
+                RouterProfile(
+                    id = id, name = name, host = cfg.host, port = cfg.port,
+                    apiSecret = cfg.apiSecret, sshUser = cfg.sshUser,
+                    sshPassword = cfg.sshPassword, sshPort = cfg.sshPort
+                )
+        }
+    }
+
+
     /** DataStore 文件名，落盘为 files/datastore/oc_secure.preferences_pb */
     const val DATA_STORE_NAME = "oc_secure"
 
@@ -142,6 +180,8 @@ object SecureStore {
 
     private val PLAIN_KEY = stringPreferencesKey(KEY_PLAIN)
     private val SECRET_KEY = stringPreferencesKey(KEY_SECRET)
+    private val PROFILES_KEY = stringPreferencesKey(KEY_PROFILES)
+    private val ACTIVE_ID_KEY = stringPreferencesKey(KEY_ACTIVE_ID)
 
     private const val DEFAULT_PORT = "9090"
     private const val DEFAULT_SSH_USER = "root"
@@ -276,6 +316,167 @@ object SecureStore {
      * 而且「清空配置」和「让本机加密能力失效」是两件事。
      * 如需彻底抹除（例如安全审计要求），另行删除 [KEY_ALIAS] 即可。
      */
+    /* ==================== 多路由器 ==================== */
+
+    /** 列出所有已保存的路由器 */
+    suspend fun listProfiles(context: Context): List<RouterProfile> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val prefs = try {
+            app.ocSecureDataStore.data.first()
+        } catch (e: Exception) {
+            return@withContext emptyList()
+        }
+        val blob = prefs[PROFILES_KEY] ?: return@withContext emptyList()
+        val decoded = decrypt(blob) ?: return@withContext emptyList()
+        parseProfiles(decoded)
+    }
+
+    /** 当前激活的路由器 */
+    suspend fun activeProfile(context: Context): RouterProfile? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val prefs = try {
+            app.ocSecureDataStore.data.first()
+        } catch (e: Exception) {
+            return@withContext null
+        }
+        val activeId = prefs[ACTIVE_ID_KEY]
+        val all = listProfiles(context)
+        if (all.isEmpty()) return@withContext null
+        // 没有激活 id 时退回第一个
+        all.firstOrNull { it.id == activeId } ?: all.first()
+    }
+
+    suspend fun activeProfileId(context: Context): String? = withContext(Dispatchers.IO) {
+        try {
+            context.applicationContext.ocSecureDataStore.data.first()[ACTIVE_ID_KEY]
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 新增或更新一个路由器配置。
+     * id 为空表示新建（自动生成）；返回写进去的完整对象（带 id）。
+     */
+    suspend fun saveProfile(context: Context, profile: RouterProfile): RouterProfile = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val all = listProfiles(app).toMutableList()
+        val isNew = profile.id.isBlank()
+        val id = if (isNew) java.util.UUID.randomUUID().toString() else profile.id
+        val toSave = profile.copy(id = id)
+        val idx = all.indexOfFirst { it.id == id }
+        if (idx >= 0) all[idx] = toSave else all.add(toSave)
+        writeProfiles(app, all)
+        // 新建的第一个自动设为激活
+        if (isNew && all.size == 1) saveActiveId(app, id)
+        toSave
+    }
+
+    suspend fun deleteProfile(context: Context, id: String) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val all = listProfiles(app).filterNot { it.id == id }
+        writeProfiles(app, all)
+        val activeId = activeProfileId(app)
+        if (activeId == id) {
+            saveActiveId(app, all.firstOrNull()?.id ?: "")
+        }
+    }
+
+    suspend fun saveActiveId(context: Context, id: String) = withContext(Dispatchers.IO) {
+        context.applicationContext.ocSecureDataStore.edit { prefs ->
+            if (id.isBlank()) prefs.remove(ACTIVE_ID_KEY) else prefs[ACTIVE_ID_KEY] = id
+        }
+    }
+
+    private suspend fun writeProfiles(context: Context, profiles: List<RouterProfile>) {
+        val arr = org.json.JSONArray()
+        profiles.forEach { p ->
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("host", p.host)
+                    .put("port", p.port)
+                    .put("apiSecret", p.apiSecret)
+                    .put("sshUser", p.sshUser)
+                    .put("sshPassword", p.sshPassword)
+                    .put("sshPort", p.sshPort)
+                    .put("favorites", org.json.JSONArray(p.favorites))
+            )
+        }
+        val encrypted = encrypt(arr.toString())
+        context.ocSecureDataStore.edit { prefs ->
+            if (encrypted == null) prefs.remove(PROFILES_KEY) else prefs[PROFILES_KEY] = encrypted
+        }
+    }
+
+    private fun parseProfiles(json: String): List<RouterProfile> {
+        return try {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                RouterProfile(
+                    id = id,
+                    name = o.optString("name"),
+                    host = o.optString("host"),
+                    port = o.optString("port", DEFAULT_PORT).ifEmpty { DEFAULT_PORT },
+                    apiSecret = o.optString("apiSecret"),
+                    sshUser = o.optString("sshUser", DEFAULT_SSH_USER).ifEmpty { DEFAULT_SSH_USER },
+                    sshPassword = o.optString("sshPassword"),
+                    sshPort = o.optString("sshPort", DEFAULT_SSH_PORT).ifEmpty { DEFAULT_SSH_PORT },
+                    favorites = o.optJSONArray("favorites")?.let { arr ->
+                        (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+                    } ?: emptyList()
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 切换某个节点的收藏状态，返回更新后的 profile */
+    suspend fun toggleFavorite(context: Context, profileId: String, node: String): RouterProfile? = withContext(Dispatchers.IO) {
+        val all = listProfiles(context).toMutableList()
+        val idx = all.indexOfFirst { it.id == profileId }
+        if (idx < 0) return@withContext null
+        val cur = all[idx]
+        val next = if (cur.favorites.contains(node)) {
+            cur.copy(favorites = cur.favorites - node)
+        } else {
+            cur.copy(favorites = cur.favorites + node)
+        }
+        all[idx] = next
+        writeProfiles(context, all)
+        next
+    }
+
+    /** 直接设置收藏列表（前端整体提交时用） */
+    suspend fun setFavorites(context: Context, profileId: String, nodes: List<String>): RouterProfile? = withContext(Dispatchers.IO) {
+        val all = listProfiles(context).toMutableList()
+        val idx = all.indexOfFirst { it.id == profileId }
+        if (idx < 0) return@withContext null
+        val next = all[idx].copy(favorites = nodes.distinct())
+        all[idx] = next
+        writeProfiles(context, all)
+        next
+    }
+
+    /** 把旧的单配置迁移成一条 profile（只跑一次） */
+    suspend fun migrateLegacyConfigIfNeeded(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val prefs = try {
+            app.ocSecureDataStore.data.first()
+        } catch (e: Exception) {
+            return@withContext
+        }
+        if (prefs[PROFILES_KEY] != null) return@withContext   // 已经迁移过
+        val legacy = load(app)
+        if (legacy.host.isBlank()) return@withContext
+        saveProfile(app, RouterProfile.fromAppConfig(legacy, name = "默认"))
+    }
+
     suspend fun clear(context: Context) {
         try {
             context.applicationContext.ocSecureDataStore.edit { it.clear() }

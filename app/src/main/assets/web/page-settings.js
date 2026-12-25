@@ -7,7 +7,33 @@
   window.PageSettings = {
     render: function () {
       const c = window.OCApp.cfg || {};
+      const routers = window.OCApp.routers ? window.OCApp.routers() : [];
+      const activeId = window.OCApp.activeRouterId ? window.OCApp.activeRouterId() : '';
+      const routerList = routers.map(function (r) {
+        const isActive = r.id === activeId;
+        return `
+          <div style="padding:10px 12px;border-radius:10px;background:${isActive ? 'rgba(99,102,241,.18)' : 'var(--card2)'};margin-bottom:8px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px">
+              <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${window.OCApp.esc(r.displayName || r.name || r.host)}</div>
+              ${isActive ? '<span style="font-size:11px;color:var(--green);flex-shrink:0">当前</span>' : ''}
+            </div>
+            <div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:8px">${window.OCApp.esc(r.host)}:${window.OCApp.esc(r.port)}${r.favorites && r.favorites.length ? ' · ' + r.favorites.length + ' 个收藏' : ''}</div>
+            <div style="display:flex;gap:6px">
+              ${isActive ? '' : '<button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="switch-router" data-id="' + window.OCApp.esc(r.id) + '">切换</button>'}
+              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="edit-router" data-id="${window.OCApp.esc(r.id)}">编辑</button>
+              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1;color:var(--red)" data-act="del-router" data-id="${window.OCApp.esc(r.id)}">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
       return `
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:8px">路由器</div>
+          ${routerList || '<div class="hint" style="margin:0 0 8px">还没有添加路由器</div>'}
+          <button class="btn ghost" data-act="add-router" style="margin-top:4px">+ 添加路由器</button>
+        </div>
+
         <div class="card">
           <label>Mihomo API 地址</label>
           <input id="f-host" placeholder="192.168.1.1" value="${window.OCApp.esc(c.host || '')}" inputmode="url" autocapitalize="none" spellcheck="false">
@@ -28,7 +54,14 @@
           <input id="f-sshpass" type="password" placeholder="路由器 root 密码" value="${window.OCApp.esc(c.sshPassword || '')}" autocapitalize="none">
         </div>
 
-        <button class="btn" data-act="save">保存</button>
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:4px">常驻通知</div>
+          <div class="hint" style="margin-top:0">在通知栏显示当前节点和实时速度，可以直接切节点。</div>
+          <button class="btn ghost" data-act="start-monitor" style="margin-top:10px">开启常驻通知</button>
+          <button class="btn ghost" data-act="stop-monitor">关闭常驻通知</button>
+        </div>
+
+        <button class="btn" data-act="save">保存到当前路由器</button>
         ${window.OCApp.cfg ? '<button class="btn ghost" data-act="test">测试连接</button>' : ''}
         ${window.OCApp.cfg ? '<button class="btn ghost" data-act="clear">清除全部配置</button>' : ''}
 
@@ -43,7 +76,7 @@
     bind: function () {
       const save = document.querySelector('[data-act="save"]');
       if (save) {
-        save.addEventListener('click', () => {
+        save.addEventListener('click', async () => {
           const host = document.querySelector('#f-host').value.trim();
           const port = document.querySelector('#f-port').value.trim() || '9090';
           const secret = document.querySelector('#f-secret').value.trim();
@@ -59,6 +92,20 @@
           // 密码留空表示不修改
           if (sshPassword !== '') next.sshPassword = sshPassword;
           window.OCApp.saveCfg(next);
+          // 存到当前激活的路由器（Keystore 加密）；没有路由器就新建一台
+          try {
+            const active = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+            const profile = Object.assign({}, active || {}, {
+              name: (active && active.name) || '默认',
+              host: next.host, port: next.port, apiSecret: next.secret,
+              sshUser: next.sshUser, sshPort: next.sshPort, sshPassword: next.sshPassword
+            });
+            await window.OCApp.bridgeCall('saveProfile', { profile: profile });
+            await window.OCApp.refreshRouters();
+          } catch (e) {
+            window.OCApp.toast('保存失败: ' + e.message, 3000);
+            return;
+          }
           window.OCApp.toast('已保存');
           window.OCApp.setView('proxy');
         });
@@ -76,6 +123,87 @@
           } finally {
             test.disabled = false;
           }
+        });
+      }
+
+      // 路由器管理
+      const addRouter = document.querySelector('[data-act="add-router"]');
+      if (addRouter) {
+        addRouter.addEventListener('click', async () => {
+          try {
+            await window.OCApp.bridgeCall('saveProfile', {
+              profile: { name: '新路由器', host: '', port: '9090', apiSecret: '', sshUser: 'root', sshPort: '22', sshPassword: '' }
+            });
+            await window.OCApp.refreshRouters();
+            window.OCApp.toast('已添加，请填写地址');
+            window.OCApp.reload();
+          } catch (e) { window.OCApp.toast('添加失败: ' + e.message); }
+        });
+      }
+
+      document.querySelectorAll('[data-act="switch-router"]').forEach((el) => {
+        el.addEventListener('click', async () => {
+          try {
+            await window.OCApp.bridgeCall('setActive', { id: el.getAttribute('data-id') });
+            await window.OCApp.refreshRouters();
+            window.OCApp.toast('已切换路由器');
+            window.OCApp.reload();
+          } catch (e) { window.OCApp.toast('切换失败: ' + e.message); }
+        });
+      });
+
+      document.querySelectorAll('[data-act="del-router"]').forEach((el) => {
+        el.addEventListener('click', async () => {
+          if (!confirm('删除这台路由器的配置？')) return;
+          try {
+            await window.OCApp.bridgeCall('deleteProfile', { id: el.getAttribute('data-id') });
+            await window.OCApp.refreshRouters();
+            window.OCApp.toast('已删除');
+            window.OCApp.reload();
+          } catch (e) { window.OCApp.toast('删除失败: ' + e.message); }
+        });
+      });
+
+      document.querySelectorAll('[data-act="edit-router"]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const id = el.getAttribute('data-id');
+          const r = (window.OCApp.routers() || []).find(function (x) { return x.id === id; });
+          if (!r) return;
+          const h = document.querySelector('#f-host'); if (h) h.value = r.host || '';
+          const pt = document.querySelector('#f-port'); if (pt) pt.value = r.port || '9090';
+          const sec = document.querySelector('#f-secret'); if (sec) sec.value = r.apiSecret || '';
+          const su = document.querySelector('#f-sshuser'); if (su) su.value = r.sshUser || 'root';
+          const sp = document.querySelector('#f-sshport'); if (sp) sp.value = r.sshPort || '22';
+          const sw = document.querySelector('#f-sshpass'); if (sw) sw.value = r.sshPassword || '';
+          const nm = document.querySelector('#f-router-name');
+          if (nm) nm.value = r.name || '';
+          window.OCApp.toast('已载入「' + (r.displayName || r.name || r.host) + '」，改完点保存');
+        });
+      });
+
+      const startMon = document.querySelector('[data-act="start-monitor"]');
+      if (startMon) {
+        startMon.addEventListener('click', () => {
+          try {
+            if (window.OCBridge && window.OCBridge.startMonitor) {
+              window.OCBridge.startMonitor();
+              window.OCApp.toast('已开启常驻通知');
+            } else {
+              window.OCApp.toast('当前环境不支持');
+            }
+          } catch (e) { window.OCApp.toast('开启失败: ' + e.message); }
+        });
+      }
+
+      const stopMon = document.querySelector('[data-act="stop-monitor"]');
+      if (stopMon) {
+        stopMon.addEventListener('click', () => {
+          try {
+            if (window.OCBridge && window.OCBridge.stopMonitor) {
+              window.OCBridge.stopMonitor();
+              window.OCApp.toast('已关闭');
+            }
+          } catch (e) { window.OCApp.toast('关闭失败: ' + e.message); }
         });
       }
 

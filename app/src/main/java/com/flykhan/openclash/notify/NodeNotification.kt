@@ -1,0 +1,245 @@
+package com.flykhan.openclash.notify
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import com.flykhan.openclash.MainActivity
+import com.flykhan.openclash.R
+import com.flykhan.openclash.SecureStore
+import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.MihomoClient
+import com.flykhan.openclash.core.ProxyGroup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * 通知里显示的节点状态。纯数据，方便 Tile / 通知共用同一套渲染。
+ */
+data class NodeStatus(
+    val node: String = "",
+    val group: String = "",
+    val up: Long = 0L,
+    val down: Long = 0L,
+    val extra: String = ""
+)
+
+/**
+ * 常驻通知的构建与节点切换/测速的公共逻辑。
+ *
+ * 抽出来是因为 QS Tile 和前台服务都要做「切到下一个节点」和「挑主策略组」，
+ * 两边各写一份必然会跑偏。这里只做无状态的纯计算 + 一次性的 IO，
+ * 不持有任何 Context 生命周期之外的东西。
+ */
+object NodeNotification {
+
+    const val CHANNEL_ID = "oc_node_status"
+    const val NOTIFICATION_ID = 1001
+
+    const val ACTION_SWITCH = "com.flykhan.openclash.action.SWITCH_NODE"
+    const val ACTION_SPEEDTEST = "com.flykhan.openclash.action.SPEEDTEST"
+    const val ACTION_STOP = "com.flykhan.openclash.action.STOP_MONITOR"
+
+    /** groups() 结果缓存有效期，避免每次点击都拉一次全量 /proxies */
+    private const val CACHE_TTL_MS = 30_000L
+
+    /** 缓存：时间戳 + 结果。TileService 和 Service 共用，省一次 HTTP 往返。 */
+    private val cache = AtomicReference<Pair<Long, List<ProxyGroup>>?>(null)
+
+    fun ensureChannel(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "节点状态",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "显示当前节点与实时网速"
+                    setShowBadge(false)
+                    enableVibration(false)
+                    enableLights(false)
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    /** 清缓存，配置变更后可以调用让它立刻重新拉取 */
+    fun invalidateCache() {
+        cache.set(null)
+    }
+
+    /**
+     * 带 30 秒缓存的 groups()。
+     * 缓存过期或为空时回源，失败时退回缓存里的旧值（有旧值总比没有强）。
+     */
+    suspend fun groupsCached(client: MihomoClient): List<ProxyGroup> {
+        val now = System.currentTimeMillis()
+        val cached = cache.get()
+        if (cached != null && now - cached.first < CACHE_TTL_MS && cached.second.isNotEmpty()) {
+            return cached.second
+        }
+        val fresh = runCatching { client.groups() }.getOrDefault(emptyList())
+        if (fresh.isNotEmpty()) {
+            cache.set(now to fresh)
+            return fresh
+        }
+        return cached?.second ?: emptyList()
+    }
+
+    /**
+     * 主策略组：第一个 type == "Selector" 且成员数最多的组。
+     * 没有 Selector 时退化成成员最多的组。名字不写死，跟着内核配置走。
+     */
+    fun pickPrimaryGroup(groups: List<ProxyGroup>): ProxyGroup? {
+        if (groups.isEmpty()) return null
+        val selector = groups
+            .filter { it.type.equals("Selector", ignoreCase = true) }
+            .maxByOrNull { it.all.size }
+        return selector ?: groups.maxByOrNull { it.all.size }
+    }
+
+    /** 从当前节点往后循环取下一个，单成员组返回 null */
+    fun nextNode(group: ProxyGroup): String? {
+        val all = group.all
+        if (all.size <= 1) return null
+        val idx = all.indexOf(group.now)
+        return all[(if (idx < 0) 0 else idx + 1) % all.size]
+    }
+
+    /**
+     * 切到下一个节点。返回「新节点名」，失败返回 null。
+     * 每次调用都重新 load 配置，Tile 和通知都不会拿到过期的主机/密钥。
+     */
+    suspend fun switchToNext(context: Context): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg: SecureStore.AppConfig = AppConfigStore.load(context)
+            if (!AppConfigStore.isUsable(cfg)) return@runCatching null
+            val client = AppConfigStore.toClient(cfg)
+            try {
+                val groups = groupsCached(client)
+                val group = pickPrimaryGroup(groups) ?: return@runCatching null
+                val next = nextNode(group) ?: return@runCatching null
+                if (client.switchNode(group.name, next)) next else null
+            } finally {
+                runCatching { client.close() }
+            }
+        }.getOrNull()
+    }
+
+    /** 测主策略组当前节点的延迟，返回毫秒 */
+    suspend fun measureCurrentDelay(context: Context): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = AppConfigStore.load(context)
+            if (!AppConfigStore.isUsable(cfg)) return@runCatching null
+            val client = AppConfigStore.toClient(cfg)
+            try {
+                val group = pickPrimaryGroup(groupsCached(client)) ?: return@runCatching null
+                if (group.now.isBlank()) return@runCatching null
+                client.delay(group.now)
+            } finally {
+                runCatching { client.close() }
+            }
+        }.getOrNull()
+    }
+
+    /** 读当前节点名（通知首帧 / 恢复显示用） */
+    suspend fun currentNode(context: Context): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = AppConfigStore.load(context)
+            if (!AppConfigStore.isUsable(cfg)) return@runCatching ""
+            val client = AppConfigStore.toClient(cfg)
+            try {
+                pickPrimaryGroup(groupsCached(client))?.now ?: ""
+            } finally {
+                runCatching { client.close() }
+            }
+        }.getOrDefault("")
+    }
+
+    /** 字节/秒 -> 人类可读的速率 */
+    fun formatSpeed(bytesPerSecond: Long): String {
+        val v = bytesPerSecond.coerceAtLeast(0L).toDouble()
+        return when {
+            v < 1024 -> "%.0f B/s".format(v)
+            v < 1024 * 1024 -> "%.1f KB/s".format(v / 1024)
+            else -> "%.2f MB/s".format(v / 1024 / 1024)
+        }
+    }
+
+    fun speedLine(status: NodeStatus): String =
+        "↑ ${formatSpeed(status.up)}  ↓ ${formatSpeed(status.down)}"
+
+    /** 打开 App；带 view 参数时直接落到代理页 */
+    fun openAppIntent(context: Context, view: String? = null): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            view?.let {
+                putExtra("view", it)
+                data = android.net.Uri.parse("openclash://panel?view=$it")
+            }
+        }
+        return PendingIntent.getActivity(
+            context,
+            if (view == null) 0 else 1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun serviceAction(context: Context, action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, NodeMonitorService::class.java).setAction(action)
+        return PendingIntent.getService(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * 组装常驻通知。
+     * 标题固定「OC 面板」，正文是当前节点，副标题是上下行速度。
+     */
+    fun build(context: Context, status: NodeStatus): Notification {
+        val nodeText = status.node.ifBlank { "未获取到节点" }
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("OC 面板")
+            .setContentText("当前节点：$nodeText")
+            .setSubText(speedLine(status))
+            .setContentIntent(openAppIntent(context))
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
+        if (status.extra.isNotBlank()) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(status.extra))
+        }
+
+        builder.addAction(0, "切换", serviceAction(context, ACTION_SWITCH, 11))
+        builder.addAction(0, "测速", serviceAction(context, ACTION_SPEEDTEST, 12))
+        builder.addAction(0, "停止", serviceAction(context, ACTION_STOP, 13))
+
+        return builder.build()
+    }
+
+    /** 刷新已存在的通知；渠道没建好时兜底建一次 */
+    fun notify(context: Context, notification: Notification) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) ensureChannel(context)
+            nm.notify(NOTIFICATION_ID, notification)
+        }
+    }
+}
