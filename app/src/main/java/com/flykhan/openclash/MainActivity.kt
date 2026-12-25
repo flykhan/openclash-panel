@@ -17,6 +17,7 @@ import android.webkit.WebViewClient
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.flykhan.openclash.SecureStore
 import com.flykhan.openclash.core.AppConfigStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -107,6 +108,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadSecureConfig() {
         lifecycleScope.launch(Dispatchers.IO) {
+            // 首次启动：把旧版单配置迁移成一台路由器
+            runCatching { AppConfigStore.migrateLegacy(this@MainActivity) }
             val cfg = AppConfigStore.load(this@MainActivity)
             if (!AppConfigStore.isUsable(cfg)) return@launch
             val json = JSONObject()
@@ -167,6 +170,27 @@ class MainActivity : AppCompatActivity() {
                         dbg("config saved: host=" + cfg.host)
                     } catch (e: Exception) {
                         dbg("saveConfig failed: " + e)
+                    }
+                }
+            }
+
+            /**
+             * 统一桥接入口：前端一个 call(cmd, payload) 打进来，
+             * 原生在 IO 线程跑完再用 __ocBridgeReply 回调。
+             * 避免 addJavascriptInterface 同步阻塞主线程。
+             */
+            @JavascriptInterface
+            fun call(payload: String) {
+                executor.execute {
+                    val result = try {
+                        kotlinx.coroutines.runBlocking { handleBridgeCall(JSONObject(payload)) }
+                    } catch (e: Exception) {
+                        JSONObject().put("ok", false).put("error", e.message ?: e.toString())
+                    }
+                    dbg("bridge " + JSONObject(payload).optString("cmd") + " -> " + result.toString().take(300))
+                    val json = result.toString()
+                    mainHandler.post {
+                        webView.evaluateJavascript("window.__ocBridgeReply && window.__ocBridgeReply($json)", null)
                     }
                 }
             }
@@ -234,6 +258,82 @@ class MainActivity : AppCompatActivity() {
             else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd")
         }
     }
+
+    /** 多路由器 + 收藏的桥接处理 */
+    private suspend fun handleBridgeCall(req: JSONObject): JSONObject {
+        val id = req.optString("id")
+        val cmd = req.optString("cmd")
+        fun ok(extra: JSONObject = JSONObject()) =
+            JSONObject().put("id", id).put("ok", true).also { base ->
+                extra.keys().forEach { k -> base.put(k, extra.get(k)) }
+            }
+
+        return when (cmd) {
+            "listProfiles" -> {
+                val arr = org.json.JSONArray()
+                AppConfigStore.listProfiles(this).forEach { arr.put(profileToJson(it)) }
+                val activeId = AppConfigStore.activeProfile(this)?.id ?: ""
+                ok(JSONObject().put("profiles", arr).put("activeId", activeId))
+            }
+            "saveProfile" -> {
+                val o = req.optJSONObject("profile") ?: JSONObject()
+                val p = SecureStore.RouterProfile(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    host = o.optString("host"),
+                    port = o.optString("port", "9090"),
+                    apiSecret = o.optString("apiSecret"),
+                    sshUser = o.optString("sshUser", "root"),
+                    sshPassword = o.optString("sshPassword"),
+                    sshPort = o.optString("sshPort", "22"),
+                    favorites = o.optJSONArray("favorites")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    } ?: emptyList()
+                )
+                val saved = AppConfigStore.saveProfile(this, p)
+                ok(JSONObject().put("profile", profileToJson(saved)))
+            }
+            "deleteProfile" -> {
+                AppConfigStore.deleteProfile(this, req.optString("id"))
+                ok()
+            }
+            "setActive" -> {
+                AppConfigStore.setActive(this, req.optString("id"))
+                ok()
+            }
+            "toggleFavorite" -> {
+                val p = AppConfigStore.toggleFavorite(this, req.optString("profileId"), req.optString("node"))
+                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
+                else ok(JSONObject().put("profile", profileToJson(p)))
+            }
+            "setFavorites" -> {
+                val nodes = req.optJSONArray("nodes")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                } ?: emptyList()
+                val p = AppConfigStore.setFavorites(this, req.optString("profileId"), nodes)
+                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
+                else ok(JSONObject().put("profile", profileToJson(p)))
+            }
+            "migrateLegacy" -> {
+                AppConfigStore.migrateLegacy(this)
+                ok()
+            }
+            else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd: $cmd")
+        }
+    }
+
+    private fun profileToJson(p: SecureStore.RouterProfile): JSONObject =
+        JSONObject()
+            .put("id", p.id)
+            .put("name", p.name)
+            .put("host", p.host)
+            .put("port", p.port)
+            .put("apiSecret", p.apiSecret)
+            .put("sshUser", p.sshUser)
+            .put("sshPort", p.sshPort)
+            .put("sshPassword", p.sshPassword)
+            .put("favorites", org.json.JSONArray(p.favorites))
+            .put("displayName", p.displayName())
 
     private fun dbg(msg: String) {
         try {

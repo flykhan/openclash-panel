@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  桌面小组件布局（4x2）。
+  桌面小组件布局 v2（4x2，250dp x 110dp）。
 
-  只能使用 RemoteViews 支持的 View：LinearLayout / TextView / Button / ImageView
-  等。这里刻意避开 ConstraintLayout 与自定义 View，否则 AppWidgetHost
-  在 apply() 时会直接抛异常。
+  结构：
+    顶行  路由器名 · 策略组名 · 刷新(↻)
+    中行  当前节点 + 延迟 + 收藏标记
+    底行  收藏节点按钮 x4（+「+N」/「去收藏」）
 
-  颜色直接写死而不引用 @color，是为了不往 values 里加新颜色资源
-  （小组件只允许新增 widget_strings.xml 一个 values 文件）。
+  只能使用 RemoteViews 白名单里的 View（LinearLayout / TextView / Button /
+  ImageView / FrameLayout / RelativeLayout ...）。这里全程 LinearLayout +
+  TextView，避开 ConstraintLayout 与自定义 View，否则 AppWidgetHost 在
+  apply() 时会直接抛 InflateException。
+
+  底部 4 个收藏位是**写死在 XML 里的**，不靠 RemoteViews.addView 动态增删：
+  动态增删在部分 Launcher 上会丢事件，写死槽位 + setViewVisibility 最稳。
+  每个槽位是一个 TextView 而不是 Button —— 不需要新 Drawable 就能做成
+  「纯文字 chip」，靠 setTextColor 区分当前节点（强调色 #6366f1）。
+
+  颜色直接写死而不引用 @color，是为了不新增 values 颜色资源。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -15,9 +25,12 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
 
-    <!-- 标题行：左标题，右「刷新」 -->
+    <!-- 顶行：路由器名（左） · 策略组名（中，截断） · 刷新（右） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -25,47 +38,44 @@
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/widget_title"
+            android:id="@+id/widget_router"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:maxLines="1"
             android:ellipsize="end"
+            android:maxLines="1"
             android:text="@string/widget_title"
             android:textColor="#e6e6f0"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
-        <Button
+        <TextView
+            android:id="@+id/widget_group"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:maxWidth="104dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="2dp"
+            android:text="@string/widget_group_placeholder"
+            android:textColor="#9a9ab0"
+            android:textSize="11sp" />
+
+        <TextView
             android:id="@+id/widget_btn_refresh"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@null"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
+            android:gravity="center"
             android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingTop="2dp"
-            android:paddingBottom="2dp"
+            android:paddingEnd="2dp"
             android:text="@string/widget_refresh"
-            android:textAllCaps="false"
             android:textColor="#6366f1"
-            android:textSize="13sp" />
+            android:textSize="17sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 策略组名（12sp，次要信息） -->
-    <TextView
-        android:id="@+id/widget_group"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="@string/widget_group_placeholder"
-        android:textColor="#9a9ab0"
-        android:textSize="12sp" />
-
-    <!-- 当前节点 + 延迟（16sp，主体信息） -->
+    <!-- 中行：当前节点 + 延迟 + 收藏标记。吃掉剩余高度并垂直居中 -->
     <TextView
         android:id="@+id/widget_node"
         android:layout_width="match_parent"
@@ -79,51 +89,110 @@
         android:textSize="16sp"
         android:textStyle="bold" />
 
-    <!-- 底部操作行：上一个 / 下一个 / 测速 -->
+    <!-- 底行：收藏节点 chip x4 + 「+N」/「去收藏」 -->
     <LinearLayout
-        android:id="@+id/widget_actions"
+        android:id="@+id/widget_fav_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:baselineAligned="false"
-        android:orientation="horizontal">
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingTop="2dp">
 
-        <Button
-            android:id="@+id/widget_btn_prev"
+        <TextView
+            android:id="@+id/widget_chip_1"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@null"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:text="@string/widget_prev"
-            android:textAllCaps="false"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:text="@string/widget_chip_placeholder"
             android:textColor="#e6e6f0"
-            android:textSize="13sp" />
+            android:textSize="11sp"
+            android:visibility="gone" />
 
-        <Button
-            android:id="@+id/widget_btn_next"
+        <TextView
+            android:id="@+id/widget_chip_2"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@null"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:text="@string/widget_next"
-            android:textAllCaps="false"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:text="@string/widget_chip_placeholder"
             android:textColor="#e6e6f0"
-            android:textSize="13sp" />
+            android:textSize="11sp"
+            android:visibility="gone" />
 
-        <Button
-            android:id="@+id/widget_btn_speed"
+        <TextView
+            android:id="@+id/widget_chip_3"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@null"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:text="@string/widget_speedtest"
-            android:textAllCaps="false"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:text="@string/widget_chip_placeholder"
+            android:textColor="#e6e6f0"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/widget_chip_4"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:text="@string/widget_chip_placeholder"
+            android:textColor="#e6e6f0"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/widget_chip_more"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingStart="5dp"
+            android:paddingEnd="2dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:textColor="#9a9ab0"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/widget_chip_empty"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="@string/widget_fav_empty"
             android:textColor="#6366f1"
-            android:textSize="13sp" />
+            android:textSize="12sp"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

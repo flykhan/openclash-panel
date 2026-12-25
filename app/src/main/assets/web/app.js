@@ -107,6 +107,50 @@
   let msgId = 0;
   const pending = new Map();
 
+  /* ---------- 原生统一桥接（多路由器 / 收藏） ---------- */
+  let bridgeSeq = 0;
+  const bridgePending = new Map();
+
+  window.__ocBridgeReply = function (data) {
+    if (!data || !data.id) return;
+    const cb = bridgePending.get(data.id);
+    if (cb) { bridgePending.delete(data.id); cb(data); }
+  };
+
+  function bridgeCall(cmd, payload) {
+    return new Promise((resolve, reject) => {
+      if (!window.OCBridge || typeof window.OCBridge.call !== 'function') {
+        reject(new Error('原生桥不可用'));
+        return;
+      }
+      const id = 'b' + (++bridgeSeq);
+      bridgePending.set(id, (data) => {
+        if (data.ok === false) reject(new Error(data.error || '调用失败'));
+        else resolve(data);
+      });
+      window.OCBridge.call(JSON.stringify(Object.assign({ id: id, cmd: cmd }, payload || {})));
+    });
+  }
+
+  // 当前激活的路由器（启动时拉一次，之后由设置页更新）
+  let routers = [];
+  let activeRouterId = '';
+
+  async function refreshRouters() {
+    try {
+      const r = await bridgeCall('listProfiles');
+      routers = r.profiles || [];
+      activeRouterId = r.activeId || '';
+    } catch (e) {
+      routers = []; activeRouterId = '';
+    }
+    return { routers: routers, activeId: activeRouterId };
+  }
+
+  function activeRouter() {
+    return routers.find(function (r) { return r.id === activeRouterId; }) || null;
+  }
+
   // 原生通过 evaluateJavascript 回调这个函数
   window.__ocSshReply = function (data) {
     if (!data || !data.id) return;
@@ -441,12 +485,17 @@
     setView: setView,
     setNetTab: setNetTab,
     reload: render,
+    bridgeCall: bridgeCall,
+    refreshRouters: refreshRouters,
+    routers: function () { return routers; },
+    activeRouterId: function () { return activeRouterId; },
+    activeRouter: activeRouter,
     refresh: function () { return triggerRefresh(); },
   };
 
   /* ---------- 启动 ---------- */
   bindPull();
-  render();
+  refreshRouters().then(render);
   if (view === 'proxy' && currentPage && typeof currentPage.bind === 'function') {
     // PageProxy 在 bind 里自己拉数据
   }
