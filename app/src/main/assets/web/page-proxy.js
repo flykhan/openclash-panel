@@ -1,0 +1,366 @@
+/* 代理页 —— 策略组、节点切换与节点延迟测试 */
+(function () {
+  'use strict';
+
+  let proxies = [];        // [{name, type, now, all: []}]
+  let openGroup = null;
+  let loading = false;
+  let loaded = false;      // 本次页面生命周期内是否已尝试加载（防死循环）
+
+  /* ---------- 延迟测试：常量与状态 ---------- */
+  const TEST_URL = 'http://www.gstatic.com/generate_204';
+  const DELAY_TIMEOUT = 5000;   // mihomo 侧超时（API 参数）
+  const FETCH_TIMEOUT = 8000;   // 前端兜底超时
+  const CONCURRENCY = 5;        // 并发上限，别把 mihomo 打爆
+
+  let delays = {};          // 节点名 -> { ms } | { fail: true, msg }
+  let testing = {};         // 节点名 -> true（正在测）
+  let testingGroups = {};   // 组名   -> true（整组在测）
+  let testingAll = false;   // 全部测速进行中
+  let epoch = 0;            // destroy 后丢弃过期回调
+
+  /* ---------- 工具 ---------- */
+
+  // 并发队列：同时最多 limit 个任务在跑
+  function pool(tasks, limit) {
+    let idx = 0;
+    let active = 0;
+    return new Promise((resolve) => {
+      if (!tasks.length) { resolve(); return; }
+      const pump = () => {
+        while (active < limit && idx < tasks.length) {
+          const task = tasks[idx++];
+          active++;
+          Promise.resolve()
+            .then(task)
+            .catch(() => {})          // 单个失败不影响整批
+            .then(() => {
+              active--;
+              if (idx >= tasks.length && active === 0) resolve();
+              else pump();
+            });
+        }
+      };
+      pump();
+    });
+  }
+
+  // 给任意 promise 套一个前端超时
+  function withTimeout(promise, ms) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('请求超时'));
+      }, ms);
+      Promise.resolve(promise).then(
+        (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); },
+        (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); }
+      );
+    });
+  }
+
+  /* ---------- 延迟测试：数据 ---------- */
+
+  async function fetchDelay(name) {
+    const path = '/proxies/' + encodeURIComponent(name) + '/delay'
+      + '?url=' + encodeURIComponent(TEST_URL)
+      + '&timeout=' + DELAY_TIMEOUT;
+    const data = await withTimeout(window.OCApp.api(path), FETCH_TIMEOUT);
+    // 成功 {"delay":123}；失败 {"message":"..."}（HTTP 可能仍是 200）
+    if (data && typeof data.delay === 'number' && isFinite(data.delay)) {
+      return { ms: data.delay };
+    }
+    return { fail: true, msg: (data && data.message) || '无延迟数据' };
+  }
+
+  async function testNode(name) {
+    if (!name) return;
+    const ep = epoch;
+    testing[name] = true;
+    paintDelay(name);
+    let res;
+    try {
+      res = await fetchDelay(name);
+    } catch (e) {
+      res = { fail: true, msg: (e && e.message) || '请求失败' };
+    }
+    if (ep !== epoch) return;   // 页面已销毁，丢弃结果
+    testing[name] = false;
+    delays[name] = res;
+    paintDelay(name);
+  }
+
+  function testNodes(names) {
+    const seen = {};
+    const list = [];
+    names.forEach((n) => {
+      if (!n || seen[n] || testing[n]) return;
+      seen[n] = true;
+      list.push(n);
+    });
+    if (!list.length) return Promise.resolve();
+    list.forEach((n) => { testing[n] = true; paintDelay(n); });
+    return pool(list.map((n) => () => testNode(n)), CONCURRENCY);
+  }
+
+  async function testGroup(group) {
+    if (!group || testingGroups[group]) return;
+    const g = proxies.find((x) => x.name === group);
+    if (!g) return;
+    testingGroups[group] = true;
+    paintGroupBtn(group);
+    try {
+      await testNodes(g.all.slice());
+    } finally {
+      testingGroups[group] = false;
+      paintGroupBtn(group);
+    }
+  }
+
+  async function testAll() {
+    if (testingAll) return;
+    testingAll = true;
+    paintAllBtn();
+    const names = [];
+    proxies.forEach((g) => g.all.forEach((n) => names.push(n)));
+    try {
+      await testNodes(names);
+    } finally {
+      testingAll = false;
+      paintAllBtn();
+    }
+  }
+
+  /* ---------- 延迟测试：显示 ---------- */
+
+  function delayView(name) {
+    if (testing[name]) return { text: '···', color: '#6b7280' };
+    const d = delays[name];
+    if (!d) return { text: '—', color: '' };
+    if (d.fail || typeof d.ms !== 'number') return { text: '超时', color: '#6b7280' };
+    const ms = d.ms;
+    const color = ms < 100 ? '#22c55e' : (ms < 300 ? '#eab308' : '#f97316');
+    return { text: ms + 'ms', color: color };
+  }
+
+  function delaySpan(name, group) {
+    const v = delayView(name);
+    const style = 'font-size:12px;flex-shrink:0;min-width:38px;text-align:right;color:'
+      + (v.color || 'inherit');
+    return '<span class="delay" data-delay-for="' + window.OCApp.esc(name)
+      + '" data-group="' + window.OCApp.esc(group)
+      + '" style="' + style + '">' + v.text + '</span>';
+  }
+
+  // 只更新某一个节点的延迟显示，避免整页重渲染
+  function paintDelay(name) {
+    const v = delayView(name);
+    document.querySelectorAll('.delay').forEach((el) => {
+      if (el.getAttribute('data-delay-for') !== name) return;
+      el.textContent = v.text;
+      el.style.color = v.color || '';
+    });
+  }
+
+  function paintGroupBtn(group) {
+    const on = !!testingGroups[group];
+    document.querySelectorAll('.group-test').forEach((el) => {
+      if (el.getAttribute('data-group-test') !== group) return;
+      el.textContent = on ? '···' : '⚡';
+      el.style.opacity = on ? '.5' : '.8';
+    });
+  }
+
+  function paintAllBtn() {
+    const btn = document.querySelector('[data-act="test-all"]');
+    if (!btn) return;
+    btn.textContent = testingAll ? '测速中 ···' : '全部测速';
+    btn.disabled = testingAll;
+  }
+
+  /* ---------- 数据加载与切换 ---------- */
+
+  async function load() {
+    if (loading) return;
+    if (!window.OCApp.cfg) {   // 还没配置，别发请求（否则 reload→bind→load 死循环）
+      loaded = true;
+      loading = false;
+      return;
+    }
+    loading = true;
+    loaded = true;
+    window.OCApp.reload();
+    try {
+      const data = await window.OCApp.api('/proxies');
+      const all = (data && data.proxies) || {};
+      proxies = Object.keys(all)
+        .map((name) => ({
+          name: name,
+          type: all[name].type,
+          now: all[name].now,
+          all: all[name].all || [],
+        }))
+        .filter((g) => g.now !== undefined && g.all.length > 0);
+    } catch (e) {
+      proxies = [];
+      window.OCApp.toast('加载失败: ' + e.message, 3000);
+    } finally {
+      loading = false;
+      window.OCApp.reload();
+    }
+  }
+
+  async function switchNode(group, node) {
+    try {
+      await window.OCApp.api('/proxies/' + encodeURIComponent(group), {
+        method: 'PUT',
+        body: { name: node },
+      });
+      const g = proxies.find((x) => x.name === group);
+      if (g) g.now = node;
+      window.OCApp.toast('已切换到 ' + node);
+      window.OCApp.reload();
+    } catch (e) {
+      window.OCApp.toast('切换失败: ' + e.message, 3000);
+    }
+  }
+
+  /* ---------- 页面接口 ---------- */
+
+  window.PageProxy = {
+    render: function () {
+      if (loading) return '<div class="spinner">加载中…</div>';
+      if (!window.OCApp.cfg) {
+        return `
+          <div class="empty">
+            还没配置路由器<br><br>
+            <button class="btn" data-act="go-settings">去设置</button>
+          </div>
+        `;
+      }
+      if (!proxies.length) {
+        return `
+          <div class="empty">
+            没有拿到策略组<br>
+            <span style="font-size:12px">检查地址、密钥、是否在局域网</span><br><br>
+            <button class="btn" data-act="retry">重试</button>
+          </div>
+        `;
+      }
+
+      const toolbar = `
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <button class="btn ghost" data-act="test-all"${testingAll ? ' disabled' : ''} style="margin:0;flex:1">${testingAll ? '测速中 ···' : '全部测速'}</button>
+          <button class="btn ghost" data-act="refresh" style="margin:0;flex:1">刷新</button>
+        </div>
+      `;
+
+      const cards = proxies.map((g) => {
+        const isOpen = openGroup === g.name;
+        const busy = !!testingGroups[g.name];
+        return `
+          <div class="card">
+            <div class="group ${isOpen ? 'open' : ''}" data-group="${window.OCApp.esc(g.name)}">
+              <div class="info">
+                <div class="name">${window.OCApp.esc(g.name)}</div>
+                <div class="now">${window.OCApp.esc(g.now)} · ${g.all.length} 个节点</div>
+              </div>
+              <span class="group-test" data-group-test="${window.OCApp.esc(g.name)}" title="测全组延迟" style="flex-shrink:0;margin-left:10px;padding:2px 6px;font-size:14px;line-height:1;cursor:pointer;user-select:none;opacity:${busy ? '.5' : '.8'}">${busy ? '···' : '⚡'}</span>
+              <div class="chev">▶</div>
+            </div>
+            <div class="nodes ${isOpen ? 'show' : ''}">
+              ${g.all.map((n) => `
+                <div class="node ${n === g.now ? 'sel' : ''}" data-node="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}">
+                  <span class="nm">${window.OCApp.esc(n)}</span>
+                  <span class="node-right" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                    ${delaySpan(n, g.name)}
+                    ${n === g.now ? '<span class="tick">✓</span>' : ''}
+                  </span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return toolbar + cards;
+    },
+
+    bind: function () {
+      const goSettings = document.querySelector('[data-act="go-settings"]');
+      if (goSettings) {
+        goSettings.addEventListener('click', () => {
+          if (typeof window.OCApp.setView === 'function') window.OCApp.setView('settings');
+        });
+      }
+
+      const retry = document.querySelector('[data-act="retry"]');
+      if (retry) retry.addEventListener('click', load);
+
+      const allBtn = document.querySelector('[data-act="test-all"]');
+      if (allBtn) allBtn.addEventListener('click', testAll);
+
+      const refresh = document.querySelector('[data-act="refresh"]');
+      if (refresh) refresh.addEventListener('click', load);
+
+      // 组级一键测速（阻止冒泡，别把组展开/折叠）
+      document.querySelectorAll('.group-test').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          testGroup(el.getAttribute('data-group-test'));
+        });
+      });
+
+      // 单个节点测速（阻止冒泡，别触发节点切换）
+      document.querySelectorAll('.delay').forEach((el) => {
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const name = el.getAttribute('data-delay-for');
+          if (!name || testing[name]) return;   // 正在测就别再点
+          testNode(name);
+        });
+      });
+
+      document.querySelectorAll('.group[data-group]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const g = el.getAttribute('data-group');
+          openGroup = openGroup === g ? null : g;
+          window.OCApp.reload();
+        });
+      });
+
+      document.querySelectorAll('.node[data-node]').forEach((el) => {
+        el.addEventListener('click', () => {
+          switchNode(el.getAttribute('data-group'), el.getAttribute('data-node'));
+        });
+      });
+
+      if (!loaded && !loading) load();   // 只自动加载一次，失败也不能反复触发
+    },
+
+    destroy: function () {
+      proxies = [];
+      openGroup = null;
+      loaded = false;      // 下次进页面重新加载
+      delays = {};
+      testing = {};
+      testingGroups = {};
+      testingAll = false;
+      epoch++;   // 让还在飞的请求回来时丢弃结果
+    },
+
+    // 下拉刷新用：清缓存后重新拉 /proxies
+    refresh: function () {
+      epoch++;
+      proxies = [];
+      delays = {};
+      testing = {};
+      testingGroups = {};
+      testingAll = false;
+      loaded = false;
+      return load();
+    },
+  };
+})();
