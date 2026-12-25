@@ -24,7 +24,7 @@
   // 调试/深链：支持 index.html?view=proxy 指定初始页面
   try {
     const forced = new URLSearchParams(location.search).get('view');
-    if (forced && ['proxy', 'sub', 'net', 'settings'].indexOf(forced) !== -1) view = forced;
+    if (forced && ['proxy', 'sub', 'net', 'history', 'settings'].indexOf(forced) !== -1) view = forced;
   } catch (e) { /* ignore */ }
   let netTab = 'connections';
   let currentPage = null;
@@ -373,6 +373,7 @@
     proxy: () => window.PageProxy,
     sub: () => window.PageSub,
     net: () => window.PageNet,
+    history: () => window.PageHistory,
     settings: () => window.PageSettings,
   };
 
@@ -418,6 +419,7 @@
       <nav>
         ${navBtn('proxy', '⚡', '代理')}
         ${navBtn('net', '📊', '状态')}
+        ${navBtn('history', '🕘', '历史')}
         ${navBtn('sub', '📦', '订阅')}
         ${navBtn('settings', '⚙', '设置')}
       </nav>

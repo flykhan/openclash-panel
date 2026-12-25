@@ -314,6 +314,67 @@ class MainActivity : AppCompatActivity() {
                 if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
                 else ok(JSONObject().put("profile", profileToJson(p)))
             }
+            "historyByNode" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byNode(
+                    this, routerId, req.optLong("since"), req.optLong("until")
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("node", it.node).put("upload", it.upload)
+                        .put("download", it.download).put("samples", it.samples))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historyByHost" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byHost(
+                    this, routerId, req.optLong("since"), req.optLong("until"), req.optInt("limit", 20)
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("host", it.host).put("upload", it.upload)
+                        .put("download", it.download).put("samples", it.samples))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historyByDay" -> {
+                val routerId = req.optString("routerId").ifEmpty {
+                    AppConfigStore.activeProfile(this)?.id ?: ""
+                }
+                val items = com.flykhan.openclash.history.HistoryQueriesFor.byDay(
+                    this, routerId, req.optInt("days", 7)
+                )
+                val arr = org.json.JSONArray()
+                items.forEach {
+                    arr.put(JSONObject().put("dayStart", it.dayStart).put("upload", it.upload)
+                        .put("download", it.download))
+                }
+                ok(JSONObject().put("items", arr).put("count", items.size))
+            }
+            "historySample" -> {
+                val r = com.flykhan.openclash.history.HistoryRecorder(this).sample()
+                ok(JSONObject()
+                    .put("newConnections", r.newConnections)
+                    .put("updatedConnections", r.updatedConnections)
+                    .put("totalUploadDelta", r.totalUploadDelta)
+                    .put("totalDownloadDelta", r.totalDownloadDelta)
+                    .put("dropped", r.dropped))
+            }
+            "historyInfo" -> {
+                val recorder = com.flykhan.openclash.history.HistoryRecorder(this)
+                val earliest = com.flykhan.openclash.history.HistoryQueriesFor.earliestSample(this)
+                val latest = com.flykhan.openclash.history.HistoryQueriesFor.latestSample(this)
+                ok(JSONObject()
+                    .put("sizeBytes", recorder.sizeBytes())
+                    .put("rowCount", recorder.sampleCount())
+                    .put("earliestSample", earliest ?: 0L)
+                    .put("latestSample", latest ?: 0L))
+            }
             "migrateLegacy" -> {
                 AppConfigStore.migrateLegacy(this)
                 ok()
