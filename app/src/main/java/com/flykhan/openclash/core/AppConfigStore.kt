@@ -70,4 +70,36 @@ object AppConfigStore {
 
     fun toClient(p: SecureStore.RouterProfile): MihomoClient =
         MihomoClient(p.host, p.port, p.apiSecret)
+
+    /* ---------- 转 provider（后端抽象层） ---------- */
+
+    /**
+     * 拿当前激活路由器的 provider，不可用时返回 null。
+     *
+     * 「不可用」包括三种情况：没有激活的路由器、配置不完整（host/port 为空）、
+     * 以及 backend 指向本期还没实现的后端（sing-box / AdGuard）。
+     * 调用方统一按 null 处理，不要自己再判一遍 backend。
+     */
+    suspend fun providerForActive(context: Context): ProxyProvider? {
+        val p = SecureStore.activeProfile(context) ?: return null
+        return providerFor(p)
+    }
+
+    /**
+     * 拿指定 profile 的 provider，不可用时返回 null。
+     *
+     * [ProviderFactory] 对未实现的后端抛 [UnsupportedOperationException]，
+     * 这里兜住并降级成 null —— 调用方看到 null 就知道「这个后端现在用不了」，
+     * 而不是拿着一个每个方法都返回空值的假 provider 到处跑。
+     */
+    fun providerFor(p: SecureStore.RouterProfile): ProxyProvider? {
+        if (!p.isUsable()) return null
+        return try {
+            ProviderFactory.create(p)
+        } catch (e: Exception) {
+            // 主要是未实现后端的 UnsupportedOperationException；
+            // 构造期的其他异常（地址畸形之类）也一并降级，不让它冒到 UI 线程
+            null
+        }
+    }
 }

@@ -126,6 +126,14 @@ object SecureStore {
         val sshUser: String = "root",
         val sshPassword: String = "",
         val sshPort: String = "22",
+        /**
+         * 代理后端类型，取 [com.flykhan.openclash.core.BackendType.id]。
+         *
+         * 默认 `"mihomo"`：老配置里没有这个字段，读出来也走 mihomo，行为与加字段前完全一致。
+         * 只存字符串不存枚举，是为了让「认不出的后端」也能原样读出来（而不是被吞成默认值），
+         * 这样以后加新后端时老数据不会莫名其妙地变。
+         */
+        val backend: String = "mihomo",
         /** 收藏的节点名，Tile 和小组件用它做「一键切常用」 */
         val favorites: List<String> = emptyList()
     ) {
@@ -186,6 +194,8 @@ object SecureStore {
     private const val DEFAULT_PORT = "9090"
     private const val DEFAULT_SSH_USER = "root"
     private const val DEFAULT_SSH_PORT = "22"
+    /** 老配置没有 backend 字段时按 mihomo 处理 */
+    private const val DEFAULT_BACKEND = "mihomo"
 
     /** 只用于生成 IV。SecureRandom 是线程安全的，可共享。 */
     private val ivRandom = SecureRandom()
@@ -401,6 +411,7 @@ object SecureStore {
                     .put("sshUser", p.sshUser)
                     .put("sshPassword", p.sshPassword)
                     .put("sshPort", p.sshPort)
+                    .put("backend", p.backend)
                     .put("favorites", org.json.JSONArray(p.favorites))
             )
         }
@@ -426,6 +437,7 @@ object SecureStore {
                     sshUser = o.optString("sshUser", DEFAULT_SSH_USER).ifEmpty { DEFAULT_SSH_USER },
                     sshPassword = o.optString("sshPassword"),
                     sshPort = o.optString("sshPort", DEFAULT_SSH_PORT).ifEmpty { DEFAULT_SSH_PORT },
+                    backend = o.optString("backend", DEFAULT_BACKEND).ifEmpty { DEFAULT_BACKEND },
                     favorites = o.optJSONArray("favorites")?.let { arr ->
                         (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
                     } ?: emptyList()
