@@ -333,9 +333,25 @@
   const bridgePending = new Map();
 
   window.__ocBridgeReply = function (data) {
-    if (!data || !data.id) return;
-    const cb = bridgePending.get(data.id);
-    if (cb) { bridgePending.delete(data.id); cb(data); }
+    if (!data) return;
+    // 信封 id 是保留字段 __ocId（原生 reply() 只写这个，避免 payload 的业务 id
+    // 覆盖关联 id —— 那是 v1.2.0 删除路由器静默挂起的根因）。
+    // 老前端和 ssh 通道读的是 id，两处都认。
+    const id = data.__ocId || data.id;
+    if (!id) {
+      console.warn('[OC] 桥接回包缺 id，丢弃:', data);
+      return;
+    }
+    // 原生把业务数据放在 payload 里；现有调用方读的是顶层字段
+    // （r.profiles / r.activeId 等），这里摊平以兼容，不动 14 处调用点。
+    let flat = data;
+    if (data.payload && typeof data.payload === 'object') {
+      flat = Object.assign({}, data.payload, { __ocId: id, id: id, ok: data.ok });
+      if (data.error) flat.error = data.error;
+    }
+    const cb = bridgePending.get(id);
+    if (cb) { bridgePending.delete(id); cb(flat); }
+    else console.warn('[OC] 桥接回包无对应请求:', id);
   };
 
   function bridgeCall(cmd, payload) {

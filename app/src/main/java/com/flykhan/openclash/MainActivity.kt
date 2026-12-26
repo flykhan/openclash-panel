@@ -46,6 +46,15 @@ class MainActivity : AppCompatActivity() {
     /** 允许通过 `--es view` 强制的页面，和 web/app.js 的 PAGES 对齐 */
     private val VIEW_KEYS = setOf("proxy", "sub", "net", "history", "settings")
 
+    /** 回包通道常量：只有这两条，[reply] 的 channel 参数只接受它们 */
+    private companion object {
+        const val CHANNEL_BRIDGE = "bridge"
+        const val CHANNEL_SSH = "ssh"
+
+        /** 信封关联 id 的保留字段名。业务 payload 禁止使用这个键 */
+        const val ENVELOPE_ID = "__ocId"
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -292,22 +301,110 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 唯一的回包出口。签名强制带 id —— 这是三次 Promise 挂起事故的根因：
+     * 回包曾经是各分支手拼 JSONObject，只要有一处漏了 id，前端的
+     * __ocBridgeReply 就找不到对应 Promise，永久挂起。
+     *
+     * 信封 id 用保留字段 `__ocId`：payload 里的业务 id（providerCloseOne 的连接 id、
+     * setActive/deleteProfile 的路由器 id）曾经和信封 id 共用一个 `id` 字段，
+     * 业务 id 一覆盖，原生回包就找不到回调（v1.2.0 前删除路由器点了没反应）。
+     * 把信封 id 换成保留字段后，业务 payload 无论如何都碰不到它。
+     *
+     * [legacyIdField] 只给 SSH 通道用：那条通道的前端回调 `__ocSshReply` 是更早
+     * 的协议，读的是 `id`。它与 `__ocBridgeReply` 是两条独立通道，不会互相覆盖；
+     * 为了让老前端和 __ocSshReply 都能认，两种字段名都写。新代码一律走
+     * `__ocId`（见 app.js 的 bridgeCall / __ocBridgeReply）。
+     *
+     * body 是**摊平**的：回包顶层 = {__ocId, ok, error?, ...body}。不是为了省一层
+     * 嵌套 —— 前端 14 处调用点读的是顶层字段（r.profiles / r.activeId），套 payload
+     * 会让每个调用点都要改。摊平后业务键仍然盖不到 __ocId（见实现里的顺序）。
+     *
+     * [channel] 只有 `bridge` 和 `ssh` 两个取值。除 [setupBridge] 外不要新增
+     * 回包通道 —— 每多一条通道就是多一个能漏 id 的地方。
+     *
+     * 线程：外部（@JavascriptInterface 的 executor 线程）调用安全。
+     * 所有回包都必须经过这里，目的是让「漏 id」变成编译不过（签名强制），
+     * 而不是靠人肉记得在每个分支里写 put("id", id)。
+     */
+    private fun reply(
+        id: String,
+        ok: Boolean,
+        error: String? = null,
+        body: JSONObject = JSONObject(),
+        channel: String = CHANNEL_BRIDGE,
+        legacyIdField: Boolean = false
+    ) {
+        // 空 id 等于没 id：前端待回包表里找不到对应项，Promise 挂到超时。
+        // 这里拦一次，把「上游把 id 丢了」从静默挂起变成日志里一条明确记录。
+        if (id.isEmpty()) dbg("reply() 收到空 id（channel=$channel ok=$ok）—— 调用方把关联 id 丢了")
+        val o = JSONObject()
+            .put("__ocId", id)      // 信封 id 用保留字段，不会被 payload 覆盖
+            .put("ok", ok)
+        // 业务 payload **摊平**在顶层：前端 14 处调用点读的是 r.profiles / r.activeId
+        // 这类顶层字段，套一层 payload 就得改 14 处。
+        // 摊平不等于「共用命名空间」：id 类字段一律用保留名 __ocId，业务 body 里
+        // 就算有同名 id / ok 也盖不到信封上（下面两个 put 在摊平**之后**执行）。
+        body.keys().forEach { k ->
+            if (k != ENVELOPE_ID && k != "ok" && k != "error") o.put(k, body.get(k))
+        }
+        // SSH 通道的前端 __ocSshReply 读的是 data.id（老协议，另有 __ocId）。
+        // 只在 ssh 通道写这个别名 —— bridge 通道只写 __ocId，减少「两个 id
+        // 同时存在、以后有人又去读 id」的机会。
+        if (legacyIdField) o.put("id", id)
+        if (error != null) o.put("error", error)
+        val js = "window." + replyFn(channel) + " && window." + replyFn(channel) +
+            "(" + o.toString() + ");"
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun replyFn(channel: String): String =
+        if (channel == CHANNEL_SSH) "__ocSshReply" else "__ocBridgeReply"
+
     @SuppressLint("JavascriptInterface")
     private fun setupBridge() {
         webView.addJavascriptInterface(object {
             @JavascriptInterface
             fun ssh(payload: String) {
                 executor.execute {
-                    val reply = try {
-                        handle(JSONObject(payload))
-                    } catch (e: Exception) {
-                        JSONObject().put("ok", false).put("error", e.message ?: e.toString())
+                    // SSH 通道同样走 reply() 漏斗：请求 id 用 __ocId，回退读 id
+                    //（老前端 app.js 的 ssh() 发的是 id）。漏 id 就是挂起到超时，
+                    // 用户看到假错误「SSH 超时」—— POSTMORTEM 记的 live bug。
+                    val req = try {
+                        JSONObject(payload)
+                    } catch (_: Exception) {
+                        JSONObject()
                     }
-                    val json = reply.toString()
-                    mainHandler.post {
-                        webView.evaluateJavascript(
-                            "window.__ocSshReply && window.__ocSshReply($json)",
-                            null
+                    val id = req.optString("__ocId").ifEmpty { req.optString("id") }
+                    try {
+                        // SSH 的 body 是平的：code / out / err 直接放 payload 里，
+                        // 前端 app.js 的 ssh() 读的是 data.code / data.out / data.err
+                        val r = SshRunner.exec(
+                            host = req.getString("host"),
+                            port = req.optInt("port", 22),
+                            user = req.optString("user", "root"),
+                            password = req.getString("password"),
+                            command = req.getString("command"),
+                            timeoutMs = req.optInt("timeout", 30000)
+                        )
+                        reply(
+                            id, true,
+                            body = JSONObject()
+                                .put("code", r.code)
+                                .put("out", r.out)
+                                .put("err", r.err),
+                            channel = CHANNEL_SSH,
+                            legacyIdField = true
+                        )
+                    } catch (e: Exception) {
+                        // 这里就是三次事故里唯一还活着的那处：以前拼的是
+                        // JSONObject().put("ok", false)，没有 id，前端静默丢弃，
+                        // Promise 挂到 35 秒超时后 reject 出假的「SSH 超时」。
+                        reply(
+                            id, false,
+                            error = e.message ?: e.toString(),
+                            channel = CHANNEL_SSH,
+                            legacyIdField = true
                         )
                     }
                 }
@@ -341,33 +438,35 @@ class MainActivity : AppCompatActivity() {
              * 统一桥接入口：前端一个 call(cmd, payload) 打进来，
              * 原生在 IO 线程跑完再用 __ocBridgeReply 回调。
              * 避免 addJavascriptInterface 同步阻塞主线程。
+             *
+             * 成功和失败都走 [reply] —— 失败分支以前手拼 `JSONObject().put("id", id)`
+             * 而漏过一次（v1.3.0 前的导入失败：Promise 永不 settle，按钮一直转）。
+             * 现在这条路径不可能漏 id：不写 id 参数编译不过。
              */
             @JavascriptInterface
             fun call(payload: String) {
                 executor.execute {
-                    val result = try {
-                        kotlinx.coroutines.runBlocking { handleBridgeCall(JSONObject(payload)) }
+                    val req = try {
+                        JSONObject(payload)
+                    } catch (_: Exception) {
+                        JSONObject()
+                    }
+                    val id = req.optString("__ocId").ifEmpty { req.optString("id") }
+                    var ok = true
+                    var error: String? = null
+                    val body = try {
+                        kotlinx.coroutines.runBlocking { handleBridgeCall(req) }
                     } catch (e: Exception) {
-                        // 回包必须带 id：前端的 __ocBridgeReply 靠 id 找 Promise 回调，
-                        // 少了 id 这条回复会被直接丢掉，调用方永远不 settle（表现为转圈）。
-                        val errId = try {
-                            val o = JSONObject(payload)
-                            o.optString("__ocId").ifEmpty { o.optString("id") }
-                        } catch (_: Exception) {
-                            ""
-                        }
-                        JSONObject().put("id", errId).put("ok", false)
-                            .put("error", e.message ?: e.toString())
+                        ok = false
+                        error = e.message ?: e.toString()
+                        JSONObject()
                     }
                     // 只记命令名和成败，**不记回包正文**：listProfiles / saveProfile 的
                     // 回包里带着 Dashboard Secret 和 SSH 密码。以前整包写进 debug.log，
                     // 等于把密钥落到外部存储的明文文件里 —— .take(300) 根本不够，
                     // 密钥就在最前面。要细节就临时把正文加回来，别提交。
-                    dbg("bridge " + bridgeCmdName(payload) + " ok=" + result.optBoolean("ok", true))
-                    val json = result.toString()
-                    mainHandler.post {
-                        webView.evaluateJavascript("window.__ocBridgeReply && window.__ocBridgeReply($json)", null)
-                    }
+                    dbg("bridge " + bridgeCmdName(payload) + " ok=" + ok)
+                    reply(id, ok, error, body)
                 }
             }
 
@@ -412,52 +511,46 @@ class MainActivity : AppCompatActivity() {
         }, "OCBridge")
     }
 
-    private fun handle(req: JSONObject): JSONObject {
-        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
-        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
-        return when (req.optString("cmd")) {
-            "ssh" -> {
-                val r = SshRunner.exec(
-                    host = req.getString("host"),
-                    port = req.optInt("port", 22),
-                    user = req.optString("user", "root"),
-                    password = req.getString("password"),
-                    command = req.getString("command"),
-                    timeoutMs = req.optInt("timeout", 30000)
-                )
-                JSONObject()
-                    .put("id", id)
-                    .put("ok", true)
-                    .put("code", r.code)
-                    .put("out", r.out)
-                    .put("err", r.err)
-            }
-            else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd")
-        }
-    }
 
-    /** 多路由器 + 收藏的桥接处理 */
+    /**
+     * 多路由器 + 收藏的桥接处理。
+     *
+     * **返回的是 payload（业务数据），不是回包信封。** 信封由唯一的 [reply] 漏斗
+     * 统一拼。以前这里每个分支自己 `JSONObject().put("id", id).put("ok", ...)`，
+     * 15 处手拼里漏一处 id 就是一次 Promise 永久挂起（POSTMORTEM 记了三次）。
+     *
+     * 两个局部工具都直接落到 [reply] 上，返回值只用来让 when 收口：
+     *  - [replyOk]：成功回包 + 返回 payload；
+     *  - [replyFailThen]：失败回包 + 返回空 payload。
+     */
     private suspend fun handleBridgeCall(req: JSONObject): JSONObject {
-        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
-        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
+        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖 id）；旧前端回退读 id。
+        // 命名成 reqId：saveProfile 分支里有个业务 id 的局部变量，别让两者混在一起。
+        val reqId = req.optString("__ocId").ifEmpty { req.optString("id") }
         val cmd = req.optString("cmd")
-        fun ok(extra: JSONObject = JSONObject()) =
-            JSONObject().put("id", id).put("ok", true).also { base ->
-                extra.keys().forEach { k -> base.put(k, extra.get(k)) }
-            }
 
-        // 后端不可用时明确报错，而不是回一个「真的 0 条」的空数据 —— 
-        // 否则前端分不清「没配路由器」和「路由器返回空列表」
-        fun unavailable(): JSONObject =
-            JSONObject().put("id", id).put("ok", false)
-                .put("error", "未配置路由器或该后端不可用")
+        // 成功路径直接调漏斗回包，分支再 return 一个空 payload 让 when 收口。
+        // 为什么不在 call() 里统一包装：那样「成功」就只有一处 reply()，
+        // 而每个失败分支各写各的 —— 正好把漏斗重新拆散成 N 个局部实现。
+        // 回包 + 返回 payload。返回值只用来让 when 收口（handleBridgeCall 的
+        // 返回值不再被 call() 使用，信封已经由 reply 发走了）。
+        fun replyOk(extra: JSONObject = JSONObject()): JSONObject {
+            reply(reqId, true, null, extra)
+            return extra
+        }
+
+        /** 失败回包 + 返回空 payload：`return replyFailThen("...")` 一行收口 */
+        fun replyFailThen(error: String): JSONObject {
+            reply(reqId, false, error)
+            return JSONObject()
+        }
 
         return when (cmd) {
             "listProfiles" -> {
                 val arr = org.json.JSONArray()
                 AppConfigStore.listProfiles(this).forEach { arr.put(profileToJson(it)) }
                 val activeId = AppConfigStore.activeProfile(this)?.id ?: ""
-                ok(JSONObject().put("profiles", arr).put("activeId", activeId))
+                return replyOk(JSONObject().put("profiles", arr).put("activeId", activeId))
             }
             "saveProfile" -> {
                 val o = req.optJSONObject("profile") ?: JSONObject()
@@ -493,28 +586,34 @@ class MainActivity : AppCompatActivity() {
                     } ?: emptyList()
                 )
                 val saved = AppConfigStore.saveProfile(this, p)
-                ok(JSONObject().put("profile", profileToJson(saved)))
+                return replyOk(JSONObject().put("profile", profileToJson(saved)))
             }
             "deleteProfile" -> {
                 AppConfigStore.deleteProfile(this, req.optString("id"))
-                ok()
+                return replyOk()
             }
             "setActive" -> {
                 AppConfigStore.setActive(this, req.optString("id"))
-                ok()
+                return replyOk()
             }
             "toggleFavorite" -> {
                 val p = AppConfigStore.toggleFavorite(this, req.optString("profileId"), req.optString("node"))
-                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
-                else ok(JSONObject().put("profile", profileToJson(p)))
+                if (p == null) {
+                    return replyFailThen("profile not found")
+                } else {
+                    return replyOk(JSONObject().put("profile", profileToJson(p)))
+                }
             }
             "setFavorites" -> {
                 val nodes = req.optJSONArray("nodes")?.let { a ->
                     (0 until a.length()).map { a.optString(it) }
                 } ?: emptyList()
                 val p = AppConfigStore.setFavorites(this, req.optString("profileId"), nodes)
-                if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
-                else ok(JSONObject().put("profile", profileToJson(p)))
+                if (p == null) {
+                    return replyFailThen("profile not found")
+                } else {
+                    return replyOk(JSONObject().put("profile", profileToJson(p)))
+                }
             }
             /* ---------- 节点故障自愈（FailoverGuard） ---------- */
 
@@ -546,13 +645,13 @@ class MainActivity : AppCompatActivity() {
                         dbg("setFailoverEnabled -> service failed: " + e)
                     }
                 }
-                ok(JSONObject().put("enabled", enabled).put("running", running))
+                return replyOk(JSONObject().put("enabled", enabled).put("running", running))
             }
 
             /** 设置页渲染开关状态用：开关值 + 服务在不在跑 + 收藏节点够不够 */
             "getFailoverStatus" -> {
                 val p = AppConfigStore.activeProfile(this)
-                ok(JSONObject()
+                return replyOk(JSONObject()
                     .put("enabled", com.flykhan.openclash.notify.FailoverPrefs.isEnabled(this))
                     .put("running", com.flykhan.openclash.notify.NodeMonitorService.isRunning)
                     .put("favorites", p?.favorites?.count { it.isNotBlank() } ?: 0)
@@ -562,8 +661,10 @@ class MainActivity : AppCompatActivity() {
 
             "providerCapabilities" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else ok(JSONObject().put("available", true)
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
+                    return replyOk(JSONObject().put("available", true)
                     .put("backend", p.backend.id)
                     .put("capabilities", JSONObject()
                         .put("groups", p.capabilities.groups)
@@ -574,20 +675,23 @@ class MainActivity : AppCompatActivity() {
                         .put("traffic", p.capabilities.traffic)
                         .put("logs", p.capabilities.logs)
                         .put("closeConnections", p.capabilities.closeConnections)))
+                }
             }
             "providerVersion" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val v = p.version()
                     p.close()
-                    ok(JSONObject().put("version", v ?: ""))
+                    return replyOk(JSONObject().put("version", v ?: ""))
                 }
             }
             "providerGroups" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val gs = p.groups()
                     p.close()
                     val arr = org.json.JSONArray()
@@ -595,38 +699,41 @@ class MainActivity : AppCompatActivity() {
                         arr.put(JSONObject().put("name", it.name).put("type", it.type)
                             .put("now", it.now).put("all", org.json.JSONArray(it.all)))
                     }
-                    ok(JSONObject().put("groups", arr))
+                    return replyOk(JSONObject().put("groups", arr))
                 }
             }
             "providerSwitch" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val done = p.switchNode(req.optString("group"), req.optString("node"))
                     p.close()
                     // 切成功了就叫醒桌面小组件，别让用户等 30 分钟的轮询
                     if (done) WidgetRefresher.refreshAll(this)
-                    ok(JSONObject().put("switched", done))
+                    return replyOk(JSONObject().put("switched", done))
                 }
             }
             "providerDelay" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val d = p.delay(req.optString("node"), req.optInt("timeoutMs", 5000))
                     p.close()
                     if (d == null) {
-                        ok(JSONObject().put("delay", JSONObject.NULL)
+                        return replyOk(JSONObject().put("delay", JSONObject.NULL)
                             .put("message", "超时或请求失败"))
                     } else {
-                        ok(JSONObject().put("delay", d))
+                        return replyOk(JSONObject().put("delay", d))
                     }
                 }
             }
             "providerConnections" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     // 优先走 snapshot：一次请求同时拿到连接列表和累计总量，
                     // 否则状态页的「本机累计上传/下载」会是 0
                     val snap = (p as? com.flykhan.openclash.core.ConnectionSnapshotProvider)
@@ -644,15 +751,16 @@ class MainActivity : AppCompatActivity() {
                             .put("upload", it.upload).put("download", it.download)
                             .put("start", it.start))
                     }
-                    ok(JSONObject().put("connections", arr)
+                    return replyOk(JSONObject().put("connections", arr)
                         .put("downloadTotal", snap?.downloadTotal ?: 0L)
                         .put("uploadTotal", snap?.uploadTotal ?: 0L))
                 }
             }
             "providerRules" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val rs = p.rules()
                     p.close()
                     val arr = org.json.JSONArray()
@@ -660,25 +768,27 @@ class MainActivity : AppCompatActivity() {
                         arr.put(JSONObject().put("type", it.type).put("payload", it.payload)
                             .put("proxy", it.proxy))
                     }
-                    ok(JSONObject().put("rules", arr))
+                    return replyOk(JSONObject().put("rules", arr))
                 }
             }
             "providerCloseOne" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val done = p.closeConnection(req.optString("id"))
                     p.close()
-                    ok(JSONObject().put("closed", done))
+                    return replyOk(JSONObject().put("closed", done))
                 }
             }
             "providerCloseAll" -> {
                 val p = AppConfigStore.providerForActive(this)
-                if (p == null) unavailable()
-                else {
+                if (p == null) {
+                    return replyFailThen("未配置路由器或该后端不可用")
+                } else {
                     val done = p.closeAllConnections()
                     p.close()
-                    ok(JSONObject().put("closed", done))
+                    return replyOk(JSONObject().put("closed", done))
                 }
             }
             "historyByNode" -> {
@@ -693,7 +803,7 @@ class MainActivity : AppCompatActivity() {
                     arr.put(JSONObject().put("node", it.node).put("upload", it.upload)
                         .put("download", it.download).put("samples", it.samples))
                 }
-                ok(JSONObject().put("items", arr).put("count", items.size))
+                return replyOk(JSONObject().put("items", arr).put("count", items.size))
             }
             "historyByHost" -> {
                 val routerId = req.optString("routerId").ifEmpty {
@@ -707,7 +817,7 @@ class MainActivity : AppCompatActivity() {
                     arr.put(JSONObject().put("host", it.host).put("upload", it.upload)
                         .put("download", it.download).put("samples", it.samples))
                 }
-                ok(JSONObject().put("items", arr).put("count", items.size))
+                return replyOk(JSONObject().put("items", arr).put("count", items.size))
             }
             "historyByDay" -> {
                 val routerId = req.optString("routerId").ifEmpty {
@@ -721,11 +831,11 @@ class MainActivity : AppCompatActivity() {
                     arr.put(JSONObject().put("dayStart", it.dayStart).put("upload", it.upload)
                         .put("download", it.download))
                 }
-                ok(JSONObject().put("items", arr).put("count", items.size))
+                return replyOk(JSONObject().put("items", arr).put("count", items.size))
             }
             "historySample" -> {
                 val r = com.flykhan.openclash.history.HistoryRecorder(this).sample()
-                ok(JSONObject()
+                return replyOk(JSONObject()
                     .put("newConnections", r.newConnections)
                     .put("updatedConnections", r.updatedConnections)
                     .put("totalUploadDelta", r.totalUploadDelta)
@@ -736,7 +846,7 @@ class MainActivity : AppCompatActivity() {
                 val recorder = com.flykhan.openclash.history.HistoryRecorder(this)
                 val earliest = com.flykhan.openclash.history.HistoryQueriesFor.earliestSample(this)
                 val latest = com.flykhan.openclash.history.HistoryQueriesFor.latestSample(this)
-                ok(JSONObject()
+                return replyOk(JSONObject()
                     .put("sizeBytes", recorder.sizeBytes())
                     .put("rowCount", recorder.sampleCount())
                     .put("earliestSample", earliest ?: 0L)
@@ -744,7 +854,7 @@ class MainActivity : AppCompatActivity() {
             }
             "migrateLegacy" -> {
                 AppConfigStore.migrateLegacy(this)
-                ok()
+                return replyOk()
             }
             /* ---------- 配置导入 / 导出（换机迁移） ---------- */
 
@@ -758,8 +868,7 @@ class MainActivity : AppCompatActivity() {
             "exportConfig" -> {
                 val password = req.optString("password")
                 if (password.length < ConfigCipher.MIN_PASSWORD_LENGTH) {
-                    JSONObject().put("id", id).put("ok", false)
-                        .put("error", "密码至少 ${ConfigCipher.MIN_PASSWORD_LENGTH} 位")
+                    return replyFailThen("密码至少 ${ConfigCipher.MIN_PASSWORD_LENGTH} 位")
                 } else {
                     val profiles = AppConfigStore.listProfiles(this)
                     val active = AppConfigStore.activeProfile(this)
@@ -777,7 +886,7 @@ class MainActivity : AppCompatActivity() {
                     val file = File(dir, "oc-export-${exportTimestamp()}.json")
                     file.writeText(content, Charsets.UTF_8)
                     dbg("exportConfig -> " + file.absolutePath + " (" + profiles.size + " profiles)")
-                    ok(JSONObject()
+                    return replyOk(JSONObject()
                         .put("path", file.absolutePath)
                         .put("filename", file.name)
                         .put("count", profiles.size))
@@ -788,21 +897,19 @@ class MainActivity : AppCompatActivity() {
             "importConfig" -> {
                 val path = req.optString("path")
                 if (path.isBlank()) {
-                    JSONObject().put("id", id).put("ok", false).put("error", "缺少文件路径")
+                    return replyFailThen("缺少文件路径")
                 } else {
                     val file = File(path)
                     if (!file.isFile) {
-                        JSONObject().put("id", id).put("ok", false)
-                            .put("error", "找不到文件：$path")
+                        return replyFailThen("找不到文件：$path")
                     } else if (file.length() > MAX_IMPORT_BYTES) {
-                        JSONObject().put("id", id).put("ok", false)
-                            .put("error", "文件过大（${file.length()} 字节），不是配置导出文件")
+                        return replyFailThen("文件过大（${file.length()} 字节），不是配置导出文件")
                     } else {
                         try {
                             val content = file.readText(Charsets.UTF_8)
-                            ok(doImportConfig(content, req.optString("password")))
+                            return replyOk(doImportConfig(content, req.optString("password")))
                         } catch (e: Exception) {
-                            importFailure(id, e)
+                            return replyFailThen(e.message ?: e.toString())
                         }
                     }
                 }
@@ -818,16 +925,21 @@ class MainActivity : AppCompatActivity() {
             "importConfigFromText" -> {
                 val json = req.optString("json")
                 if (json.isBlank()) {
-                    JSONObject().put("id", id).put("ok", false).put("error", "没有可导入的内容")
+                    return replyFailThen("没有可导入的内容")
                 } else {
                     try {
-                        ok(doImportConfig(json, req.optString("password")))
+                        return replyOk(doImportConfig(json, req.optString("password")))
                     } catch (e: Exception) {
-                        importFailure(id, e)
+                        return replyFailThen(e.message ?: e.toString())
                     }
                 }
             }
-            else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd: $cmd")
+            else -> {
+                // 未知 cmd：仍然必须回包。这条以前也是手拼的，
+                // 前端会收到一个没有 __ocId 的回包 → Promise 永久挂起。
+                reply(reqId, false, "unknown cmd: $cmd")
+                return replyOk()
+            }
         }
     }
 
@@ -889,9 +1001,6 @@ class MainActivity : AppCompatActivity() {
      * 错误文案直接用异常 message —— [ConfigCipher] 给的是「密码错误」这种
      * 已经面向用户的话，前端原样 toast 即可。
      */
-    private fun importFailure(id: String, e: Exception): JSONObject =
-        JSONObject().put("id", id).put("ok", false)
-            .put("error", e.message ?: e.toString())
 
     /**
      * 导入的公共实现（文件 / 粘贴文本共用）。

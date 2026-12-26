@@ -2,6 +2,9 @@
 (function () {
   'use strict';
 
+  // i18n 取词：i18n.js 没加载时退回 key 本身，页面不至于白屏
+  const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+
   let proxies = [];        // [{name, type, now, all: []}]
   let openGroup = null;
   let loading = false;
@@ -57,7 +60,7 @@
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        reject(new Error('请求超时'));
+        reject(new Error(t('proxy.errTimeout')));
       }, ms);
       Promise.resolve(promise).then(
         (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); },
@@ -77,7 +80,7 @@
     if (data && typeof data.delay === 'number' && isFinite(data.delay)) {
       return { ms: data.delay };
     }
-    return { fail: true, msg: (data && data.message) || '无延迟数据' };
+    return { fail: true, msg: (data && data.message) || t('proxy.errNoDelay') };
   }
 
   // 收藏：存在当前路由器的 profile.favorites 里，Tile 和小组件也读这个
@@ -92,14 +95,14 @@
 
   async function toggleFav(name) {
     const r = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
-    if (!r) { window.OCApp.toast('请先在设置里添加路由器'); return; }
+    if (!r) { window.OCApp.toast(t('proxy.needRouter')); return; }
     try {
       await window.OCApp.bridgeCall('toggleFavorite', { profileId: r.id, node: name });
       await window.OCApp.refreshRouters();
       paintFav(name);
-      window.OCApp.toast(isFav(name) ? '已收藏' : '已取消收藏');
+      window.OCApp.toast(isFav(name) ? t('proxy.favorited') : t('proxy.unfavorited'));
     } catch (e) {
-      window.OCApp.toast('收藏失败: ' + e.message);
+      window.OCApp.toast(t('proxy.favFailed', e.message));
     }
   }
 
@@ -110,7 +113,7 @@
       const on = isFav(name);
       el.textContent = on ? '★' : '☆';
       el.style.color = on ? '#fbbf24' : '#6b7280';
-      el.title = on ? '取消收藏' : '收藏';
+      el.title = on ? t('proxy.unfavorite') : t('proxy.favorite');
     });
   }
 
@@ -123,7 +126,7 @@
     try {
       res = await fetchDelay(name);
     } catch (e) {
-      res = { fail: true, msg: (e && e.message) || '请求失败' };
+      res = { fail: true, msg: (e && e.message) || t('proxy.errRequestFailed') };
     }
     if (ep !== epoch) return;   // 页面已销毁，丢弃结果
     testing[name] = false;
@@ -178,7 +181,7 @@
     if (testing[name]) return { text: '···', color: '#6b7280' };
     const d = delays[name];
     if (!d) return { text: '—', color: '' };
-    if (d.fail || typeof d.ms !== 'number') return { text: '超时', color: '#6b7280' };
+    if (d.fail || typeof d.ms !== 'number') return { text: t('proxy.timeout'), color: '#6b7280' };
     const ms = d.ms;
     const color = ms < 100 ? '#22c55e' : (ms < 300 ? '#eab308' : '#f97316');
     return { text: ms + 'ms', color: color };
@@ -215,7 +218,7 @@
   function paintAllBtn() {
     const btn = document.querySelector('[data-act="test-all"]');
     if (!btn) return;
-    btn.textContent = testingAll ? '测速中 ···' : '全部测速';
+    btn.textContent = testingAll ? t('proxy.testingAll') : t('proxy.testAll');
     btn.disabled = testingAll;
   }
 
@@ -247,7 +250,7 @@
       const spin = document.createElement('span');
       spin.className = 'sw-spin';
       sw.appendChild(spin);
-      sw.appendChild(document.createTextNode('切换中…'));
+      sw.appendChild(document.createTextNode(t('common.switching')));
     } else if (msg) {
       sw.appendChild(document.createTextNode(msg));
     }
@@ -277,11 +280,11 @@
       row.classList.toggle('sel', on);
       const tick = row.querySelector('.tick');
       if (on && !tick) {
-        const t = document.createElement('span');
-        t.className = 'tick';
-        t.textContent = '✓';
+        const tickEl = document.createElement('span');
+        tickEl.className = 'tick';
+        tickEl.textContent = '✓';
         const right = row.querySelector('.node-right');
-        if (right) right.appendChild(t);
+        if (right) right.appendChild(tickEl);
       } else if (!on && tick) {
         tick.parentNode.removeChild(tick);
       }
@@ -340,7 +343,7 @@
         .filter((g) => g.now !== undefined && g.all.length > 0);
     } catch (e) {
       proxies = [];
-      window.OCApp.toast('加载失败: ' + e.message, 3000);
+      window.OCApp.toast(t('common.loadFailedWith', e.message), 3000);
     } finally {
       loading = false;
       window.OCApp.reload();
@@ -361,12 +364,12 @@
       paintSelection(group, node);
       // 行内「已生效 ✓」已经是成功反馈，这里不再弹 toast（docs/DESIGN.md §E.3）：
       // 同一个信息两处说，toast 还会挡住列表。
-      paintSwitch(group, node, 'switched', '已生效 ✓');
+      paintSwitch(group, node, 'switched', t('proxy.switched'));
       setTimeout(function () { fadeSwitch(group, node); }, SWITCH_HOLD_MS - FADE_MS);
       scheduleSwitchReload(SWITCH_HOLD_MS);
     } catch (e) {
-      paintSwitch(group, node, 'failed', '失败 ✗');
-      window.OCApp.toast('切换失败: ' + e.message, 3000);
+      paintSwitch(group, node, 'failed', t('proxy.switchFailedBadge'));
+      window.OCApp.toast(t('common.switchFailed', e.message), 3000);
       setTimeout(function () { fadeSwitch(group, node); }, SWITCH_FAIL_MS - FADE_MS);
       // 失败也要重渲染一次，把「当前节点」拉回服务端的真实状态
       scheduleSwitchReload(SWITCH_FAIL_MS);
@@ -382,29 +385,29 @@
 
   window.PageProxy = {
     render: function () {
-      if (loading) return '<div class="spinner">加载中…</div>';
+      if (loading) return '<div class="spinner">' + t('common.loading') + '</div>';
       if (!window.OCApp.cfg) {
         return `
           <div class="empty">
-            还没配置路由器<br><br>
-            <button class="btn" data-act="go-settings">去设置</button>
+            ${t('common.noRouter')}<br><br>
+            <button class="btn" data-act="go-settings">${t('proxy.goSettings')}</button>
           </div>
         `;
       }
       if (!proxies.length) {
         return `
           <div class="empty">
-            没有拿到策略组<br>
-            <span style="font-size:12px">检查地址、密钥、是否在局域网</span><br><br>
-            <button class="btn" data-act="retry">重试</button>
+            ${t('proxy.noGroups')}<br>
+            <span style="font-size:12px">${t('proxy.noGroupsHint')}</span><br><br>
+            <button class="btn" data-act="retry">${t('common.retry')}</button>
           </div>
         `;
       }
 
       const toolbar = `
         <div style="display:flex;gap:8px;margin-bottom:10px">
-          <button class="btn ghost" data-act="test-all"${testingAll ? ' disabled' : ''} style="margin:0;flex:1">${testingAll ? '测速中 ···' : '全部测速'}</button>
-          <button class="btn ghost" data-act="refresh" style="margin:0;flex:1">刷新</button>
+          <button class="btn ghost" data-act="test-all"${testingAll ? ' disabled' : ''} style="margin:0;flex:1">${testingAll ? t('proxy.testingAll') : t('proxy.testAll')}</button>
+          <button class="btn ghost" data-act="refresh" style="margin:0;flex:1">${t('common.refresh')}</button>
         </div>
       `;
 
@@ -416,9 +419,9 @@
             <div class="group ${isOpen ? 'open' : ''}" data-group="${window.OCApp.esc(g.name)}">
               <div class="info">
                 <div class="name">${window.OCApp.esc(g.name)}</div>
-                <div class="now">${window.OCApp.esc(g.now)} · ${g.all.length} 个节点</div>
+                <div class="now">${window.OCApp.esc(g.now)} · ${t('proxy.nodeCount', g.all.length)}</div>
               </div>
-              <span class="group-test" data-group-test="${window.OCApp.esc(g.name)}" title="测全组延迟" style="flex-shrink:0;margin-left:10px;padding:2px 6px;font-size:14px;line-height:1;cursor:pointer;user-select:none;opacity:${busy ? '.5' : '.8'}">${busy ? '···' : '⚡'}</span>
+              <span class="group-test" data-group-test="${window.OCApp.esc(g.name)}" title="${t('proxy.testGroup')}" style="flex-shrink:0;margin-left:10px;padding:2px 6px;font-size:14px;line-height:1;cursor:pointer;user-select:none;opacity:${busy ? '.5' : '.8'}">${busy ? '···' : '⚡'}</span>
               <div class="chev">▶</div>
             </div>
             <div class="nodes ${isOpen ? 'show' : ''}">
@@ -427,7 +430,7 @@
                   <span class="nm">${window.OCApp.esc(n)}</span>
                   <span class="node-right" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                     ${delaySpan(n, g.name)}
-                    <span class="fav ${isFav(n) ? 'on' : ''}" data-fav="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}" title="${isFav(n) ? '取消收藏' : '收藏'}" style="cursor:pointer;font-size:16px;line-height:1;padding:2px 4px;color:${isFav(n) ? '#fbbf24' : '#6b7280'}">${isFav(n) ? '★' : '☆'}</span>
+                    <span class="fav ${isFav(n) ? 'on' : ''}" data-fav="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}" title="${isFav(n) ? t('proxy.unfavorite') : t('proxy.favorite')}" style="cursor:pointer;font-size:16px;line-height:1;padding:2px 4px;color:${isFav(n) ? '#fbbf24' : '#6b7280'}">${isFav(n) ? '★' : '☆'}</span>
                     <span class="sw" data-sw-for="${window.OCApp.esc(n)}" data-sw-group="${window.OCApp.esc(g.name)}"></span>
                     ${n === g.now ? '<span class="tick">✓</span>' : ''}
                   </span>
