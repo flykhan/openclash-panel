@@ -49,6 +49,16 @@ class MihomoClient(
     private fun encodeSegment(raw: String): String =
         java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
 
+    /**
+     * query 参数值编码。
+     *
+     * 密钥里可能带 `&`、`#`、`+`、空格。不编码的话 `&` 会把 token 截断 ——
+     * mihomo 收到的只剩前半截，WS 握手失败，而 onFailure 里只是 `close(t)`，
+     * 异常被静默吞掉，表现成「通知栏速度永远是 0 B/s」这种看不出所以然的症状。
+     */
+    private fun encodeQueryValue(raw: String): String =
+        java.net.URLEncoder.encode(raw, "UTF-8")
+
     private fun buildRequest(
         path: String,
         method: String,
@@ -162,7 +172,7 @@ class MihomoClient(
     fun trafficFlow(): Flow<Traffic> = callbackFlow {
         val ws = client.newWebSocket(
             Request.Builder()
-                .url("$wsBase/traffic?token=$secret")
+                .url("$wsBase/traffic?token=" + encodeQueryValue(secret))
                 .build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -185,7 +195,9 @@ class MihomoClient(
     fun logFlow(level: String = "info"): Flow<LogEntry> = callbackFlow {
         val ws = client.newWebSocket(
             Request.Builder()
-                .url("$wsBase/logs?level=$level&token=$secret")
+                // level 是内部枚举（debug/info/warning/error），不含特殊字符；
+                // secret 是用户填的，必须编码
+                .url("$wsBase/logs?level=$level&token=" + encodeQueryValue(secret))
                 .build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {

@@ -5,6 +5,11 @@
   const LS_KEY = 'oc_cfg_v1';
 
   /* ---------- 配置 ---------- */
+  // localStorage 是明文，只放非敏感字段。Dashboard Secret / SSH 密码一律不落盘：
+  // 落盘那份由原生 SecureStore 用 Keystore 加密保管，启动时经 __ocInitConfig
+  // 注入到内存。这样即使有人拿到 WebView 数据目录，也读不到密钥。
+  const LS_FIELDS = ['host', 'port', 'sshUser', 'sshPort'];
+
   function loadCfg() {
     try {
       const raw = localStorage.getItem(LS_KEY);
@@ -14,9 +19,20 @@
       return c;
     } catch (e) { return null; }
   }
+
+  // 只把非敏感字段写进 localStorage（密钥在这里被剔掉）
+  function persistCfg(c) {
+    const safe = {};
+    LS_FIELDS.forEach(function (k) {
+      if (c && c[k] !== undefined && c[k] !== null) safe[k] = c[k];
+    });
+    try { localStorage.setItem(LS_KEY, JSON.stringify(safe)); } catch (e) { /* 隐私模式下可能写失败 */ }
+  }
+
   function saveCfg(c) {
-    localStorage.setItem(LS_KEY, JSON.stringify(c));
+    // 内存里保留完整配置（含密钥）：本次会话的 SSH / WebSocket / fetch 降级都要用
     cfg = c;
+    persistCfg(c);
   }
 
   let cfg = loadCfg();
@@ -190,7 +206,11 @@
     return bridgeResult(mapped.cmd, res);
   }
 
-  // 直连路由器 9090（浏览器调试用；真机上密钥会进 JS，能走桥就别走这里）
+  // 直连路由器 9090。
+  // 已知限制：App 里 9090 的请求基本都被 mapToBridge 接走了，这条路径只在
+  // 「桥不可用」或「桥没覆盖这个 REST 路径」时才会走到。密钥取自内存里的 cfg
+  // （启动时由原生从 Keystore 注入），不会从 localStorage 读 —— 但浏览器里
+  // 直接打开页面调试时没有原生注入，这里会带着空密钥去请求。
   async function apiDirect(path, options) {
     if (!cfg) throw new Error('未配置路由器');
     const url = 'http://' + cfg.host + ':' + cfg.port + path;
@@ -227,6 +247,11 @@
   }
 
   /* ---------- WebSocket ---------- */
+  // 已知限制（本期接受）：mihomo 的 /logs 和 /traffic 是 WebSocket，token 只能
+  // 拼在 URL 上 —— mihomo 不支持在 WS 握手请求头里带 Authorization。所以密钥
+  // 还是会以明文出现在这个 URL 里。它来自内存中的 cfg（原生从 Keystore 注入），
+  // 不落 localStorage，但「URL 里带 token」这件事本身没变。
+  // 要彻底消掉这一处，得加原生 wsConnect 命令做 WebSocket 转发，本期没做。
   function ws(path) {
     if (!cfg) throw new Error('未配置路由器');
     const sep = path.indexOf('?') === -1 ? '?' : '&';
@@ -606,6 +631,26 @@
     netTab = t;
     render();
   }
+
+  /* ---------- 原生注入的配置（Keystore 解出来的那份） ---------- */
+  // MainActivity.loadSecureConfig() 在启动时把 Keystore 里的配置用
+  // evaluateJavascript 送进来。这里做两件事：
+  //  1. 内存里换成完整配置（含密钥）—— 本次会话的 SSH / WebSocket / fetch 降级都靠它
+  //  2. localStorage 只落非敏感字段（persistCfg），密钥不落盘
+  // 刻意不在这里 location.reload()：原生只在 onCreate 里注入一次，reload 之后
+  // 内存里的密钥就没了，而且不会再注入第二次。改成原地改 cfg + 重渲染。
+  let initSig = '';
+  window.__ocInitConfig = function (full) {
+    if (!full || !full.host) return;
+    // 同一台路由器重复注入时直接跳过，避免把用户正在操作的页面重渲染一遍
+    const sig = String(full.host) + '|' + String(full.port);
+    if (sig === initSig) return;
+    initSig = sig;
+    cfg = Object.assign({}, cfg || {}, full);
+    persistCfg(full);
+    // 页面可能已经按「没有密钥」渲染过一轮（比如代理页拉数据失败），重渲染让它重试
+    render();
+  };
 
   /* ---------- 对外接口 ---------- */
   window.OCApp = {

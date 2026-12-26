@@ -4,6 +4,12 @@
 
   const LS_KEY = 'oc_cfg_v1';
 
+  // 密钥输入框的占位符。密钥不再回填明文（见 render 里的 secretSaved /
+  // sshPassSaved），「这台已经存过密钥」这件事只能靠占位符表达。
+  const PH_SECRET = 'LuCI → 服务 → OpenClash → 插件设置 → 外部控制';
+  const PH_SSH_PASS = '路由器 root 密码';
+  const PH_SAVED = '已保存，留空表示不修改';
+
   // 导入 / 导出表单的界面状态。
   // 放模块作用域而不是只放 DOM：window.OCApp.reload() 会整页重建 <main>，
   // 表单开关和用户已经敲进去的内容必须能跨渲染保留（否则一切换就白填）。
@@ -15,11 +21,49 @@
     importPassword: '',
     lastExportPath: '',
     busy: false,
+    // 故障自愈开关。favorites 用 -1 表示「还没从原生读到」，
+    // 这时不能禁用复选框，否则状态回来之前用户会以为没收藏节点。
+    failoverLoaded: false,
+    failoverEnabled: false,
+    failoverRunning: false,
+    failoverFavorites: -1,
   };
+
+  // 开关下面的说明文字。分情况说清楚「为什么现在还不能自动切」，
+  // 而不是只给一个开关让用户自己猜。
+  function failoverHint() {
+    if (!ui.failoverLoaded) return '正在读取状态…';
+    if (ui.failoverFavorites === 0) {
+      return '需要先收藏节点：在「代理」页点节点卡片上的星标收藏，至少有 1 个收藏才能自动切换。';
+    }
+    if (!ui.failoverRunning) {
+      return '已保存。开启下面的「常驻通知」后才会生效 —— 自动切换跑在常驻通知服务里。';
+    }
+    if (ui.failoverEnabled) {
+      return '已开启：每 30 秒探测一次当前节点，连续约 90 秒不可用就自动切到收藏的备用节点。';
+    }
+    return '已关闭：节点挂了不会自动切，需要手动切换。';
+  }
+
+  // 只改 DOM 不整页重绘：状态是异步读回来的，reload() 会让页面闪一下
+  function updateFailoverUi() {
+    const box = document.querySelector('#f-failover');
+    if (box) {
+      box.checked = !!ui.failoverEnabled;
+      box.disabled = ui.failoverFavorites === 0;
+    }
+    const hint = document.querySelector('#failover-hint');
+    if (hint) hint.textContent = failoverHint();
+  }
 
   window.PageSettings = {
     render: function () {
       const c = window.OCApp.cfg || {};
+      // 内存里的 cfg 有没有密钥，决定输入框显示「已保存」还是原始提示。
+      // 密钥本身不写进 value —— 回填等于把明文铺在 DOM 上，以及被下一次
+      // 读 DOM 的代码顺手带走。
+      const secretSaved = !!(c && c.secret);
+      const sshPassSaved = !!(c && c.sshPassword);
       const routers = window.OCApp.routers ? window.OCApp.routers() : [];
       const activeId = window.OCApp.activeRouterId ? window.OCApp.activeRouterId() : '';
       const routerList = routers.map(function (r) {
@@ -68,6 +112,20 @@
         </div>
       `;
 
+      // 故障自愈卡片。放在「常驻通知」和「帮助」之间：它依赖常驻通知服务，
+      // 挨着放用户一眼能看出两者的关系。
+      const failoverCard = `
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:4px">节点故障自愈</div>
+          <div class="hint" style="margin-top:0">当前节点连续不可用时，自动切到收藏的备用节点，并在通知栏告诉你。默认关闭。</div>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:15px">
+            <span>自动切换到备用节点</span>
+            <input id="f-failover" type="checkbox" style="width:22px;height:22px;flex-shrink:0"${ui.failoverEnabled ? ' checked' : ''}${ui.failoverFavorites === 0 ? ' disabled' : ''}>
+          </label>
+          <div class="hint" id="failover-hint" style="margin-top:8px">${window.OCApp.esc(failoverHint())}</div>
+        </div>
+      `;
+
       return `
         <div class="card">
           <div style="font-weight:600;margin-bottom:8px">路由器</div>
@@ -76,6 +134,8 @@
         </div>
 
         ${backupCard}
+
+        ${failoverCard}
 
         <div class="card">
           <div style="font-weight:600;margin-bottom:8px">帮助</div>
@@ -98,7 +158,7 @@
           <label>端口</label>
           <input id="f-port" placeholder="9090" value="${window.OCApp.esc(c.port || '9090')}" inputmode="numeric">
           <label>Dashboard Secret</label>
-          <input id="f-secret" placeholder="LuCI → 服务 → OpenClash → 插件设置 → 外部控制" value="${window.OCApp.esc(c.secret || '')}" autocapitalize="none" spellcheck="false">
+          <input id="f-secret" placeholder="${secretSaved ? PH_SAVED : PH_SECRET}" value="" autocapitalize="none" autocorrect="off" spellcheck="false">
         </div>
 
         <div class="card">
@@ -109,7 +169,7 @@
           <label>端口</label>
           <input id="f-sshport" placeholder="22" value="${window.OCApp.esc(c.sshPort || '22')}" inputmode="numeric">
           <label>密码</label>
-          <input id="f-sshpass" type="password" placeholder="路由器 root 密码" value="${window.OCApp.esc(c.sshPassword || '')}" autocapitalize="none">
+          <input id="f-sshpass" type="password" placeholder="${sshPassSaved ? PH_SAVED : PH_SSH_PASS}" value="" autocapitalize="none" autocomplete="off">
         </div>
 
         <div class="card">
@@ -144,11 +204,19 @@
           if (!host) { window.OCApp.toast('请填写路由器地址'); return; }
           // 合并而不是整体替换，避免把没填的字段冲掉
           const next = Object.assign({}, window.OCApp.cfg || {}, {
-            host: host, port: port, secret: secret,
+            host: host, port: port,
             sshUser: sshUser, sshPort: sshPort,
           });
-          // 密码留空表示不修改
+          // 密钥留空表示不修改。密钥输入框已经不回填明文了（见 render），
+          // 所以「没敲字」只能理解成「别动它」。
+          // secret 以前是无条件覆盖的，留空会把已保存的密钥清成空串 —— 改了。
+          if (secret !== '') next.secret = secret;
           if (sshPassword !== '') next.sshPassword = sshPassword;
+          // 新建路由器不能继承当前激活路由器的密钥，否则会悄悄把老密码带过去
+          if (creatingNew) {
+            if (secret === '') next.secret = '';
+            if (sshPassword === '') next.sshPassword = '';
+          }
           window.OCApp.saveCfg(next);
           // 存到当前激活的路由器（Keystore 加密）；没有路由器就新建一台
           try {
@@ -216,13 +284,18 @@
         addRouter.addEventListener('click', () => {
           creatingNew = true;
           const set = (id, v) => { const el = document.querySelector(id); if (el) el.value = v; };
+          const setPh = (id, v) => { const el = document.querySelector(id); if (el) el.placeholder = v; };
           set('#f-name', '');
           set('#f-host', '');
           set('#f-port', '9090');
           set('#f-secret', '');
+          // 新建时密钥框是空的，占位符要从「已保存」切回原始提示，
+          // 否则用户会以为新路由器已经存了密钥
+          setPh('#f-secret', PH_SECRET);
           set('#f-sshuser', 'root');
           set('#f-sshport', '22');
           set('#f-sshpass', '');
+          setPh('#f-sshpass', PH_SSH_PASS);
           window.OCApp.toast('填写地址和密钥后点保存');
           const hostInput = document.querySelector('#f-host');
           if (hostInput) {
@@ -257,15 +330,22 @@
 
       document.querySelectorAll('[data-act="edit-router"]').forEach((el) => {
         el.addEventListener('click', () => {
+          // 退出「新建」状态：不然接着点编辑会带着 creatingNew=true 走到保存，
+          // 把 id 删掉变成新建，还会把密钥当空值清掉
+          creatingNew = false;
           const id = el.getAttribute('data-id');
           const r = (window.OCApp.routers() || []).find(function (x) { return x.id === id; });
           if (!r) return;
           const h = document.querySelector('#f-host'); if (h) h.value = r.host || '';
           const pt = document.querySelector('#f-port'); if (pt) pt.value = r.port || '9090';
-          const sec = document.querySelector('#f-secret'); if (sec) sec.value = r.apiSecret || '';
+          // 密钥不回填明文。原生只回 hasSecret / hasSshPassword（见 MainActivity.profileToJson），
+          // 所以「这台存过密钥」用占位符表达，留空保存就沿用原值。
+          const sec = document.querySelector('#f-secret');
+          if (sec) { sec.value = ''; sec.placeholder = r.hasSecret ? PH_SAVED : PH_SECRET; }
           const su = document.querySelector('#f-sshuser'); if (su) su.value = r.sshUser || 'root';
           const sp = document.querySelector('#f-sshport'); if (sp) sp.value = r.sshPort || '22';
-          const sw = document.querySelector('#f-sshpass'); if (sw) sw.value = r.sshPassword || '';
+          const sw = document.querySelector('#f-sshpass');
+          if (sw) { sw.value = ''; sw.placeholder = r.hasSshPassword ? PH_SAVED : PH_SSH_PASS; }
           const nm = document.querySelector('#f-name');
           if (nm) nm.value = r.name || '';
           const bk = document.querySelector('#f-backend');
@@ -402,13 +482,70 @@
         });
       }
 
+      /* ---------- 节点故障自愈 ---------- */
+      const failoverBox = document.querySelector('#f-failover');
+      if (failoverBox) {
+        failoverBox.addEventListener('change', async function () {
+          const want = failoverBox.checked;
+          failoverBox.disabled = true;
+          try {
+            const r = await window.OCApp.bridgeCall('setFailoverEnabled', { enabled: want });
+            ui.failoverLoaded = true;
+            ui.failoverEnabled = !!(r && r.enabled);
+            ui.failoverRunning = !!(r && r.running);
+            updateFailoverUi();
+            if (!ui.failoverEnabled) {
+              window.OCApp.toast('已关闭自动切换');
+            } else if (ui.failoverRunning) {
+              window.OCApp.toast('已开启自动切换');
+            } else {
+              // 服务没跑：偏好存下来了，但守卫不会启动。必须说清楚，
+              // 否则用户以为开了、实际上节点挂了也没人管。
+              window.OCApp.toast('已保存，开启常驻通知后生效', 4000);
+            }
+          } catch (e) {
+            // 失败要回滚勾选，不然 UI 显示已开、实际没开
+            failoverBox.checked = !want;
+            window.OCApp.toast('设置失败: ' + e.message, 3000);
+          } finally {
+            updateFailoverUi();
+          }
+        });
+
+        // 进页面拉一次真实状态（开关值 / 服务在不在跑 / 收藏节点数）
+        window.OCApp.bridgeCall('getFailoverStatus').then(function (r) {
+          ui.failoverLoaded = true;
+          ui.failoverEnabled = !!(r && r.enabled);
+          ui.failoverRunning = !!(r && r.running);
+          ui.failoverFavorites = (r && typeof r.favorites === 'number') ? r.favorites : 0;
+          updateFailoverUi();
+        }).catch(function () {
+          // 桥不可用（比如浏览器里打开）也要把「读取中」收掉，别永远转圈
+          ui.failoverLoaded = true;
+          updateFailoverUi();
+        });
+      }
+
       const clear = document.querySelector('[data-act="clear"]');
       if (clear) {
         clear.addEventListener('click', () => {
           if (!confirm('确定清除全部配置？')) return;
+          // 光清 localStorage 不够：Keystore 里那份还在，而配置注入是启动时从
+          // Keystore 读的 —— 不把原生侧一起清掉，重载后配置会被原样注入回来，
+          // 「清除」看起来就像没生效（路由器列表也还在，因为列表读的是原生）。
+          try {
+            if (window.OCBridge && typeof window.OCBridge.clearConfig === 'function') {
+              window.OCBridge.clearConfig();
+            }
+          } catch (e) {
+            // 清失败也继续：至少把本地这份清掉，别让用户卡在确认框里
+            console.log('[OC] clearConfig 失败: ' + e);
+          }
           localStorage.removeItem(LS_KEY);
           window.OCApp.toast('已清除');
-          setTimeout(() => location.reload(), 600);
+          // clearConfig 是异步的（丢进线程池）。留足时间再重载，否则重载时
+          // Keystore 可能还没清完，配置又会被注入回来
+          setTimeout(() => location.reload(), 1000);
         });
       }
     },
