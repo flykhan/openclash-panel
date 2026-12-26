@@ -249,6 +249,8 @@
       'sub.fieldName': '名称（字母 / 数字 / 下划线 / 短横线，1-32 位）',
       'sub.namePh': '例如 my-sub',
       'sub.fieldAddress': '订阅地址（http:// 或 https:// 开头）',
+      'sub.badAddress': '订阅地址必须以 http:// 或 https:// 开头',
+      'sub.exitCodeDetail': '命令退出码 {0}：{1}',
       'sub.fieldUa': 'User-Agent（选填）',
       'sub.fieldEnabled': '启用这条订阅',
       'sub.fieldAutoUpdate': '自动更新',
@@ -399,6 +401,9 @@
 
       // 历史页
       'history.title': '流量历史',
+      'history.updating': '更新中…',
+      'history.sampling': '采样中 ···',
+      'history.sampleNow': '立即采样一次',
       'history.today': '今天',
       'history.yesterday': '昨天',
       'history.days7': '7天',
@@ -655,6 +660,8 @@
       'sub.fieldName': 'Name (letters / digits / underscore / hyphen, 1–32 chars)',
       'sub.namePh': 'e.g. my-sub',
       'sub.fieldAddress': 'Subscription address (starts with http:// or https://)',
+      'sub.badAddress': 'The address must start with http:// or https://',
+      'sub.exitCodeDetail': 'Command exited with code {0}: {1}',
       'sub.fieldUa': 'User-Agent (optional)',
       'sub.fieldEnabled': 'Enable this subscription',
       'sub.fieldAutoUpdate': 'Auto-update',
@@ -805,6 +812,9 @@
 
       // 历史页
       'history.title': 'Traffic history',
+      'history.updating': 'Updating…',
+      'history.sampling': 'Sampling…',
+      'history.sampleNow': 'Sample now',
       'history.today': 'Today',
       'history.yesterday': 'Yesterday',
       'history.days7': '7 days',
