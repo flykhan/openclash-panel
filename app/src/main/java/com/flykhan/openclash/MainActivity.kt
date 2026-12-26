@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.flykhan.openclash.SecureStore
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.ConfigCipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +38,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var assetLoader: WebViewAssetLoader
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** 导入文件的大小上限：正常导出文件只有几 KB，超过这个数当它不是配置 */
+    private val MAX_IMPORT_BYTES = 2L * 1024 * 1024
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,32 +141,17 @@ class MainActivity : AppCompatActivity() {
      */
     private fun injectThemeColors() {
         if (!::webView.isInitialized) return
-        val a = obtainStyledAttributes(
-            intArrayOf(
-                com.google.android.material.R.attr.colorPrimary,
-                com.google.android.material.R.attr.colorSurface,
-                com.google.android.material.R.attr.colorOnSurface,
-                android.R.attr.colorBackground
-            )
-        )
+        // Material 的 R.attr 里没有 colorPrimary（它由 Theme.AppCompat 链上的
+        // 框架属性承接），必须取 android.R.attr.colorPrimary
+        val a = obtainStyledAttributes(intArrayOf(android.R.attr.colorPrimary))
         try {
             val primary = a.getColor(0, 0xFF6366F1.toInt())
-            val js = buildString {
-                append("document.documentElement.style.setProperty('--accent','#")
-                append(cssHex(primary))
-                append("');")
-                if (Build.VERSION.SDK_INT >= 31) {
-                    append("document.documentElement.style.setProperty('--card','#")
-                    append(cssHex(a.getColor(1, 0xFF15151D.toInt())))
-                    append("');")
-                    append("document.documentElement.style.setProperty('--bg','#")
-                    append(cssHex(a.getColor(3, 0xFF0F0F17.toInt())))
-                    append("');")
-                    append("document.documentElement.style.setProperty('--text','#")
-                    append(cssHex(a.getColor(2, 0xFFE6E6F0.toInt())))
-                    append("');")
-                }
-            }
+            // 只注入强调色。--bg/--card/--text 保持 CSS 里的深色值，不要跟系统主题走：
+            // 前端是硬深色设计，而系统主题是浅色时 colorSurface ≈ #FFFBFE，
+            // 注进去会变成「白底 + 深色 header」的不可读状态（真机验证过）。
+            // 要跟随系统深浅色得整体重做 CSS 变量体系，不在本次范围。
+            val js = "document.documentElement.style.setProperty('--accent','#" +
+                cssHex(primary) + "');"
             webView.evaluateJavascript(js, null)
         } finally {
             a.recycle()
@@ -291,7 +280,16 @@ class MainActivity : AppCompatActivity() {
                     val result = try {
                         kotlinx.coroutines.runBlocking { handleBridgeCall(JSONObject(payload)) }
                     } catch (e: Exception) {
-                        JSONObject().put("ok", false).put("error", e.message ?: e.toString())
+                        // 回包必须带 id：前端的 __ocBridgeReply 靠 id 找 Promise 回调，
+                        // 少了 id 这条回复会被直接丢掉，调用方永远不 settle（表现为转圈）。
+                        val errId = try {
+                            val o = JSONObject(payload)
+                            o.optString("__ocId").ifEmpty { o.optString("id") }
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        JSONObject().put("id", errId).put("ok", false)
+                            .put("error", e.message ?: e.toString())
                     }
                     dbg("bridge " + JSONObject(payload).optString("cmd") + " -> " + result.toString().take(300))
                     val json = result.toString()
@@ -615,6 +613,87 @@ class MainActivity : AppCompatActivity() {
                 AppConfigStore.migrateLegacy(this)
                 ok()
             }
+            /* ---------- 配置导入 / 导出（换机迁移） ---------- */
+
+            /**
+             * 导出：所有 profile 用用户密码加密后写进 App 的外部私有目录。
+             *
+             * 落 `getExternalFilesDir(null)` 而不是 Download：不需要任何存储权限
+             * （targetSdk 36 下 scoped storage 也不给这个目录设限），用户用文件管理器
+             * 在 Android/data/com.flykhan.openclash/files/ 下能直接看到、能拷走。
+             */
+            "exportConfig" -> {
+                val password = req.optString("password")
+                if (password.length < ConfigCipher.MIN_PASSWORD_LENGTH) {
+                    JSONObject().put("id", id).put("ok", false)
+                        .put("error", "密码至少 ${ConfigCipher.MIN_PASSWORD_LENGTH} 位")
+                } else {
+                    val profiles = AppConfigStore.listProfiles(this)
+                    val active = AppConfigStore.activeProfile(this)
+                    val arr = org.json.JSONArray()
+                    profiles.forEach { arr.put(exportProfileToJson(it)) }
+                    // active 只存名字：导入时 id 全部重新生成，id 对不上
+                    val plain = JSONObject()
+                        .put("profiles", arr)
+                        .put("activeName", active?.name ?: "")
+                        .toString()
+                    val content = ConfigCipher.encrypt(plain, password)
+
+                    val dir = getExternalFilesDir(null) ?: filesDir
+                    if (!dir.exists()) dir.mkdirs()
+                    val file = File(dir, "oc-export-${exportTimestamp()}.json")
+                    file.writeText(content, Charsets.UTF_8)
+                    dbg("exportConfig -> " + file.absolutePath + " (" + profiles.size + " profiles)")
+                    ok(JSONObject()
+                        .put("path", file.absolutePath)
+                        .put("filename", file.name)
+                        .put("count", profiles.size))
+                }
+            }
+
+            /** 导入：从导出文件读。路径由前端给（文件管理器选出来的绝对路径） */
+            "importConfig" -> {
+                val path = req.optString("path")
+                if (path.isBlank()) {
+                    JSONObject().put("id", id).put("ok", false).put("error", "缺少文件路径")
+                } else {
+                    val file = File(path)
+                    if (!file.isFile) {
+                        JSONObject().put("id", id).put("ok", false)
+                            .put("error", "找不到文件：$path")
+                    } else if (file.length() > MAX_IMPORT_BYTES) {
+                        JSONObject().put("id", id).put("ok", false)
+                            .put("error", "文件过大（${file.length()} 字节），不是配置导出文件")
+                    } else {
+                        try {
+                            val content = file.readText(Charsets.UTF_8)
+                            ok(doImportConfig(content, req.optString("password")))
+                        } catch (e: Exception) {
+                            importFailure(id, e)
+                        }
+                    }
+                }
+            }
+
+            /**
+             * 导入：直接吃粘贴进来的 JSON 文本。
+             *
+             * 单独开一条命令而不是让前端自己写文件：WebView 里没有可靠的
+             * 「选文件」能力（要 ACTION_OPEN_DOCUMENT + onActivityResult 来回），
+             * 而导出文件本来就是文本，复制粘贴是最短路径。
+             */
+            "importConfigFromText" -> {
+                val json = req.optString("json")
+                if (json.isBlank()) {
+                    JSONObject().put("id", id).put("ok", false).put("error", "没有可导入的内容")
+                } else {
+                    try {
+                        ok(doImportConfig(json, req.optString("password")))
+                    } catch (e: Exception) {
+                        importFailure(id, e)
+                    }
+                }
+            }
             else -> JSONObject().put("id", id).put("ok", false).put("error", "unknown cmd: $cmd")
         }
     }
@@ -632,6 +711,116 @@ class MainActivity : AppCompatActivity() {
             .put("backend", p.backend)
             .put("favorites", org.json.JSONArray(p.favorites))
             .put("displayName", p.displayName())
+
+    /**
+     * 导出用的 profile 序列化。
+     *
+     * 故意不含 `id`：导出的 id 是源设备生成的 UUID，导入时原样沿用会和本机
+     * 已有记录撞车（同 id 在 [AppConfigStore.saveProfile] 里是「更新」而不是
+     * 「新增」，会把本机那台同名路由器悄悄覆盖掉）。导入侧因此一律传空 id。
+     */
+    private fun exportProfileToJson(p: SecureStore.RouterProfile): JSONObject =
+        JSONObject()
+            .put("name", p.name)
+            .put("host", p.host)
+            .put("port", p.port)
+            .put("apiSecret", p.apiSecret)
+            .put("sshUser", p.sshUser)
+            .put("sshPort", p.sshPort)
+            .put("sshPassword", p.sshPassword)
+            .put("backend", p.backend)
+            .put("favorites", org.json.JSONArray(p.favorites))
+
+    /** 文件名用的本地时间戳：用户拿文件管理器找文件时按时间好认 */
+    private fun exportTimestamp(): String =
+        java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+
+    /**
+     * 导入失败的统一回包。
+     *
+     * 一定带 `id`：前端 `__ocBridgeReply` 用 id 找 Promise 回调，回包丢了 id
+     * 就等于这条回复被丢弃，调用方永远不 settle（按钮一直转、什么也不提示）。
+     * 错误文案直接用异常 message —— [ConfigCipher] 给的是「密码错误」这种
+     * 已经面向用户的话，前端原样 toast 即可。
+     */
+    private fun importFailure(id: String, e: Exception): JSONObject =
+        JSONObject().put("id", id).put("ok", false)
+            .put("error", e.message ?: e.toString())
+
+    /**
+     * 导入的公共实现（文件 / 粘贴文本共用）。
+     *
+     * 步骤：解密 → 逐台 `saveProfile`（空 id = 新增）→ 按名字恢复 active。
+     *
+     * 两个刻意的取舍：
+     *  1. **不去重**。源文件里的路由器和本机已有的同名同地址记录会各存一份。
+     *     去重需要定义「同一台路由器」的判据（名字？地址？密钥？），猜错就会
+     *     静默覆盖用户数据；宁可让用户多删一条。
+     *  2. **没有 host 的条目跳过**。这种记录连不上内核，落地只会变成列表里的
+     *     垃圾项（设置页保存时也拒绝空 host，口径保持一致）。
+     *
+     * @throws IllegalArgumentException 密码错误 / 文件格式不对（由 [ConfigCipher] 抛出，
+     *         桥接层会把它转成 `{ok:false, error:"密码错误"}`）
+     */
+    private suspend fun doImportConfig(content: String, password: String): JSONObject {
+        if (password.isBlank()) throw IllegalArgumentException("请输入导出时用的密码")
+
+        val plain = ConfigCipher.decrypt(content, password)
+        val root = try {
+            JSONObject(plain)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("导入内容不正确：解密后不是有效的 JSON")
+        }
+
+        val arr = root.optJSONArray("profiles") ?: org.json.JSONArray()
+        val names = org.json.JSONArray()
+        // 名字 → 新 id，用于恢复 active。同名时保留第一次出现的（源文件重名就无法
+        // 判断哪台才是 active，取第一个是可预期的行为）
+        val idByName = LinkedHashMap<String, String>()
+        var imported = 0
+        var skipped = 0
+
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val host = o.optString("host")
+            if (host.isBlank()) {
+                skipped++
+                continue
+            }
+            val saved = AppConfigStore.saveProfile(
+                this,
+                SecureStore.RouterProfile(
+                    // 空 id：让 SecureStore 生成新的 UUID，不与本机记录冲突
+                    id = "",
+                    name = o.optString("name"),
+                    host = host,
+                    port = o.optString("port", "9090"),
+                    apiSecret = o.optString("apiSecret"),
+                    sshUser = o.optString("sshUser", "root"),
+                    sshPassword = o.optString("sshPassword"),
+                    sshPort = o.optString("sshPort", "22"),
+                    backend = o.optString("backend", "mihomo"),
+                    favorites = o.optJSONArray("favorites")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+                    } ?: emptyList()
+                )
+            )
+            imported++
+            names.put(saved.displayName())
+            if (!idByName.containsKey(saved.name)) idByName[saved.name] = saved.id
+        }
+
+        val activeName = root.optString("activeName")
+        if (activeName.isNotBlank()) {
+            idByName[activeName]?.let { AppConfigStore.setActive(this, it) }
+        }
+        dbg("importConfig -> imported=$imported skipped=$skipped active=$activeName")
+
+        return JSONObject()
+            .put("imported", imported)
+            .put("skipped", skipped)
+            .put("names", names)
+    }
 
     private fun dbg(msg: String) {
         try {

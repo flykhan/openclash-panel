@@ -4,6 +4,19 @@
 
   const LS_KEY = 'oc_cfg_v1';
 
+  // 导入 / 导出表单的界面状态。
+  // 放模块作用域而不是只放 DOM：window.OCApp.reload() 会整页重建 <main>，
+  // 表单开关和用户已经敲进去的内容必须能跨渲染保留（否则一切换就白填）。
+  const ui = {
+    exportOpen: false,
+    importOpen: false,
+    exportPassword: '',
+    importText: '',
+    importPassword: '',
+    lastExportPath: '',
+    busy: false,
+  };
+
   window.PageSettings = {
     render: function () {
       const c = window.OCApp.cfg || {};
@@ -27,11 +40,47 @@
         `;
       }).join('');
 
+      // 配置迁移卡片。表单默认折叠，点开才出现 —— 设置页已经够长了。
+      const backupCard = `
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:4px">配置导入 / 导出</div>
+          <div class="hint" style="margin-top:0">把全部路由器（含 Dashboard Secret 和 SSH 密码）加密导出成一个文件，换手机或重装后导回来。导出时设的密码就是导入时的钥匙。</div>
+          <div style="display:flex;gap:6px;margin-top:10px">
+            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-export">导出配置</button>
+            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-import">导入配置</button>
+          </div>
+          ${ui.lastExportPath ? '<div class="hint">导出文件：<code>' + window.OCApp.esc(ui.lastExportPath) + '</code></div>' : ''}
+
+          <div style="display:${ui.exportOpen ? 'block' : 'none'};margin-top:12px">
+            <label>导出密码（至少 8 位）</label>
+            <input id="f-export-pass" type="password" placeholder="至少 8 位，导入时要用" value="${window.OCApp.esc(ui.exportPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <div class="hint" style="margin-top:6px">密码不保存在任何地方，忘了就解不开这个文件。</div>
+            <button class="btn" data-act="do-export" style="margin-top:8px">生成加密文件</button>
+          </div>
+
+          <div style="display:${ui.importOpen ? 'block' : 'none'};margin-top:12px">
+            <label>粘贴导出的 JSON</label>
+            <textarea id="f-import-json" placeholder="把 oc-export-xxx.json 的内容整段粘贴到这里" style="min-height:130px;resize:vertical;font-family:monospace;font-size:12px;line-height:1.5">${window.OCApp.esc(ui.importText)}</textarea>
+            <label>导出时用的密码</label>
+            <input id="f-import-pass" type="password" placeholder="导出时设的密码" value="${window.OCApp.esc(ui.importPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button class="btn" data-act="do-import" style="margin-top:8px">导入</button>
+          </div>
+        </div>
+      `;
+
       return `
         <div class="card">
           <div style="font-weight:600;margin-bottom:8px">路由器</div>
           ${routerList || '<div class="hint" style="margin:0 0 8px">还没有添加路由器</div>'}
           <button class="btn ghost" data-act="add-router" style="margin-top:4px">+ 添加路由器</button>
+        </div>
+
+        ${backupCard}
+
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:8px">帮助</div>
+          <div class="hint" style="margin:0 0 10px">第一次用？重新走一遍三步引导。</div>
+          <button class="btn ghost" data-act="restart-onboarding">重新查看引导</button>
         </div>
 
         <div class="card">
@@ -146,6 +195,18 @@
         });
       }
 
+      // 重新查看引导
+      const restartOb = document.querySelector('[data-act="restart-onboarding"]');
+      if (restartOb) {
+        restartOb.addEventListener('click', () => {
+          if (window.OCOnboarding && typeof window.OCOnboarding.start === 'function') {
+            window.OCOnboarding.start();
+          } else {
+            window.OCApp.toast('引导模块未加载');
+          }
+        });
+      }
+
       // 路由器管理
       // 「添加路由器」只进入新建状态，填完点保存才落盘。
       // 以前这里会立刻创建一条空记录，误点就留下垃圾数据（地址为空的路由器删都删不掉）。
@@ -212,6 +273,108 @@
           window.OCApp.toast('已载入「' + (r.displayName || r.name || r.host) + '」，改完点保存');
         });
       });
+
+      /* ---------- 配置导入 / 导出 ---------- */
+      // 为什么不用 prompt()：WebView 里 prompt 要么不弹、要么直接返回 null
+      // （不同 ROM 行为不一致），而且没法做输入校验和错误提示。内联表单是唯一
+      // 在 App 里靠得住的做法。
+      const redraw = function () {
+        if (window.OCApp.reload) window.OCApp.reload();
+      };
+
+      // 输入即同步到 ui，这样 reload() 重建 DOM 后内容还在
+      const syncInput = function (sel, key) {
+        const el = document.querySelector(sel);
+        if (el) el.addEventListener('input', function () { ui[key] = el.value; });
+      };
+      syncInput('#f-export-pass', 'exportPassword');
+      syncInput('#f-import-json', 'importText');
+      syncInput('#f-import-pass', 'importPassword');
+
+      const toggleExport = document.querySelector('[data-act="toggle-export"]');
+      if (toggleExport) {
+        toggleExport.addEventListener('click', function () {
+          ui.exportOpen = !ui.exportOpen;
+          if (ui.exportOpen) ui.importOpen = false;
+          redraw();
+        });
+      }
+
+      const toggleImport = document.querySelector('[data-act="toggle-import"]');
+      if (toggleImport) {
+        toggleImport.addEventListener('click', function () {
+          ui.importOpen = !ui.importOpen;
+          if (ui.importOpen) ui.exportOpen = false;
+          redraw();
+        });
+      }
+
+      const doExport = document.querySelector('[data-act="do-export"]');
+      if (doExport) {
+        doExport.addEventListener('click', async function () {
+          const el = document.querySelector('#f-export-pass');
+          const password = el ? el.value : '';
+          ui.exportPassword = password;
+          if (password.length < 8) { window.OCApp.toast('密码至少 8 位', 3000); return; }
+          if (ui.busy) return;
+          ui.busy = true;
+          doExport.disabled = true;
+          try {
+            const r = await window.OCApp.bridgeCall('exportConfig', { password: password });
+            ui.lastExportPath = (r && r.path) || '';
+            ui.exportPassword = '';
+            ui.exportOpen = false;
+            // 路径要让用户看得见、找得着：toast 显示 6 秒，同时留在页面上
+            window.OCApp.toast('已导出到 ' + (ui.lastExportPath || '文件'), 6000);
+            redraw();
+          } catch (e) {
+            window.OCApp.toast('导出失败: ' + e.message, 4000);
+          } finally {
+            ui.busy = false;
+          }
+        });
+      }
+
+      const doImport = document.querySelector('[data-act="do-import"]');
+      if (doImport) {
+        doImport.addEventListener('click', async function () {
+          const jsonEl = document.querySelector('#f-import-json');
+          const passEl = document.querySelector('#f-import-pass');
+          const json = jsonEl ? jsonEl.value.trim() : '';
+          const password = passEl ? passEl.value : '';
+          ui.importText = json;
+          ui.importPassword = password;
+          if (!json) { window.OCApp.toast('请先粘贴导出的 JSON', 3000); return; }
+          if (!password) { window.OCApp.toast('请输入导出时用的密码', 3000); return; }
+          if (ui.busy) return;
+          ui.busy = true;
+          doImport.disabled = true;
+          try {
+            const r = await window.OCApp.bridgeCall('importConfigFromText', {
+              json: json,
+              password: password,
+            });
+            const n = (r && r.imported) || 0;
+            const skipped = (r && r.skipped) || 0;
+            ui.importText = '';
+            ui.importPassword = '';
+            ui.importOpen = false;
+            // 先刷数据再重绘，否则列表里看不到刚导入的路由器
+            await window.OCApp.refreshRouters();
+            redraw();
+            if (n > 0) {
+              window.OCApp.toast('导入了 ' + n + ' 台路由器' + (skipped ? '（跳过 ' + skipped + ' 条无效记录）' : ''), 3500);
+            } else {
+              window.OCApp.toast('文件里没有可导入的路由器', 3500);
+            }
+          } catch (e) {
+            // 密码错误 / 格式不对都从这里冒出来，原生给的是中文原因
+            window.OCApp.toast('导入失败: ' + e.message, 5000);
+          } finally {
+            ui.busy = false;
+          }
+        });
+      }
 
       const startMon = document.querySelector('[data-act="start-monitor"]');
       if (startMon) {

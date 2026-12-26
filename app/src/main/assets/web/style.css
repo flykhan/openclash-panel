@@ -215,6 +215,8 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
 .node.switched .sw { color: var(--green); animation: oc-fade-in .18s ease both; }
 .node.failed { background: rgba(239,68,68,.12); }
 .node.failed .sw { color: var(--red); animation: oc-fade-in .18s ease both; }
+/* 淡出要跟上面的状态规则同权重、且写在后面，否则 oc-fade-in 会盖掉它 */
+.node .sw-fading { animation: oc-fade-out .3s ease both; }
 .sw-spin {
   display: inline-block;
   width: 10px;
@@ -226,7 +228,6 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   border-radius: 50%;
   animation: oc-spin .8s linear infinite;
 }
-.sw-fading { animation: oc-fade-out .3s ease both; }
 @keyframes oc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes oc-fade-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes oc-fade-out { from { opacity: 1; } to { opacity: 0; } }
