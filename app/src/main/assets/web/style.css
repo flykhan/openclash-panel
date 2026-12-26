@@ -198,3 +198,98 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
 
 .hist-empty { text-align: center; color: var(--muted); padding: 24px 12px 14px; font-size: 14px; line-height: 1.7; }
 .hist-warn { font-size: 14px; font-weight: 600; color: #fbbf24; }
+
+/* ---------- 切节点状态反馈 ---------- */
+/* 每个节点行右侧固定留一格，三种状态都占同一个位置，避免文字长短把行高顶歪 */
+.node .sw {
+  flex-shrink: 0;
+  min-width: 70px;
+  text-align: right;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.node.switching { background: rgba(99,102,241,.10); }
+.node.switching .sw { color: var(--accent); animation: oc-fade-in .18s ease both; }
+.node.switched { background: rgba(34,197,94,.12); }
+.node.switched .sw { color: var(--green); animation: oc-fade-in .18s ease both; }
+.node.failed { background: rgba(239,68,68,.12); }
+.node.failed .sw { color: var(--red); animation: oc-fade-in .18s ease both; }
+.sw-spin {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 5px;
+  vertical-align: -1px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: oc-spin .8s linear infinite;
+}
+.sw-fading { animation: oc-fade-out .3s ease both; }
+@keyframes oc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes oc-fade-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes oc-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* ---------- 首次引导 ---------- */
+.oc-hl {
+  box-shadow: 0 0 0 3px var(--accent), 0 0 16px rgba(99,102,241,.55) !important;
+  border-color: var(--accent) !important;
+  transition: box-shadow .2s ease;
+}
+#oc-onboard {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 9999;
+  background: rgba(5,5,10,.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  animation: oc-fade-in .2s ease both;
+}
+.oc-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 18px 48px rgba(0,0,0,.6);
+  animation: oc-fade-in .22s ease both;
+}
+.oc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.oc-title { font-size: 17px; font-weight: 600; line-height: 1.4; }
+.oc-x {
+  flex-shrink: 0;
+  width: 28px; height: 28px;
+  border: 0; border-radius: 8px;
+  background: var(--card2); color: var(--muted);
+  font-size: 15px; line-height: 1;
+}
+.oc-body { font-size: 13px; color: var(--muted); line-height: 1.7; margin-top: 8px; }
+.oc-body p { margin: 0 0 6px; }
+.oc-body b { color: var(--text); font-weight: 600; }
+.oc-step { font-size: 11px; color: var(--muted); margin-top: 12px; }
+.oc-dots { display: flex; gap: 6px; margin-top: 12px; }
+.oc-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
+.oc-dots i.on { background: var(--accent); }
+.oc-actions { display: flex; gap: 8px; margin-top: 14px; }
+.oc-actions .btn { margin-top: 0; flex: 1; }
+.oc-busy { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px 0; font-size: 14px; color: var(--muted); }
+.oc-ok { color: var(--green); font-size: 14px; line-height: 1.6; padding: 6px 0; }
+.oc-err { color: var(--red); font-size: 14px; line-height: 1.6; padding: 6px 0; }
+.oc-err-sub { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.7; }
+
+/* 用户明确表态「少动效」时，动画全部降级成瞬切，功能不受影响 */
+@media (prefers-reduced-motion: reduce) {
+  .node.switching .sw,
+  .node.switched .sw,
+  .node.failed .sw,
+  .sw-fading,
+  #oc-onboard,
+  .oc-card,
+  .oc-hl { animation: none !important; transition: none !important; }
+  .sw-spin { animation-duration: 2.5s; }
+}

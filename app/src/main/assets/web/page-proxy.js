@@ -18,6 +18,10 @@
   let testingGroups = {};   // 组名   -> true（整组在测）
   let testingAll = false;   // 全部测速进行中
   let epoch = 0;            // destroy 后丢弃过期回调
+  let switchTimer = null;   // 切节点成功后延迟 reload 的定时器（动画播完再重渲染）
+  const SWITCH_HOLD_MS = 1500;  // 「已生效」停留时间，也是 reload 的延迟
+  const SWITCH_FAIL_MS = 2000;  // 「失败」停留时间
+  const FADE_MS = 300;          // 淡出动画时长，要跟 style.css 的 oc-fade-out 一致
 
   /* ---------- 工具 ---------- */
 
@@ -214,6 +218,89 @@
     btn.disabled = testingAll;
   }
 
+  /* ---------- 切节点状态反馈 ---------- */
+  // 只在节点行上改 class / textContent，不整页重渲染，动画才不会被 innerHTML 抹掉。
+  // 行被 render() 重建过（用户切了组、下拉刷新）就静默跳过，功能不受影响。
+
+  function nodeRow(group, node) {
+    if (!group || !node) return null;
+    const rows = document.querySelectorAll('.node[data-node]');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-node') === node
+        && rows[i].getAttribute('data-group') === group) return rows[i];
+    }
+    return null;
+  }
+
+  // 把状态写到节点行：切换中 → 已生效 / 失败
+  function paintSwitch(group, node, state, msg) {
+    const row = nodeRow(group, node);
+    if (!row) return;
+    const sw = row.querySelector('.sw');
+    row.classList.remove('switching', 'switched', 'failed');
+    if (state) row.classList.add(state);
+    if (!sw) return;
+    sw.classList.remove('sw-fading');
+    sw.textContent = '';
+    if (state === 'switching') {
+      const spin = document.createElement('span');
+      spin.className = 'sw-spin';
+      sw.appendChild(spin);
+      sw.appendChild(document.createTextNode('切换中…'));
+    } else if (msg) {
+      sw.appendChild(document.createTextNode(msg));
+    }
+  }
+
+  // 淡出：先播 oc-fade-out，动画结束再摘掉 class，不留残影
+  function fadeSwitch(group, node) {
+    const row = nodeRow(group, node);
+    if (!row) return;
+    const sw = row.querySelector('.sw');
+    if (!sw) return;
+    sw.classList.add('sw-fading');
+    setTimeout(function () {
+      row.classList.remove('switching', 'switched', 'failed');
+      sw.classList.remove('sw-fading');
+      sw.textContent = '';
+    }, FADE_MS);
+  }
+
+  // 只动高亮和勾，不重建 DOM —— 这一步做完，动画播完再 reload 对齐数据
+  function paintSelection(group, node) {
+    const rows = document.querySelectorAll('.node[data-node]');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.getAttribute('data-group') !== group) continue;
+      const on = row.getAttribute('data-node') === node;
+      row.classList.toggle('sel', on);
+      const tick = row.querySelector('.tick');
+      if (on && !tick) {
+        const t = document.createElement('span');
+        t.className = 'tick';
+        t.textContent = '✓';
+        const right = row.querySelector('.node-right');
+        if (right) right.appendChild(t);
+      } else if (!on && tick) {
+        tick.parentNode.removeChild(tick);
+      }
+    }
+  }
+
+  function clearSwitchTimer() {
+    if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
+  }
+
+  // 统一在动画停留时间之后再 reload：连点几个节点也只重渲染一次，
+  // 且一定在最后一次动画播完之后，不会把还没播完的动画冲掉。
+  function scheduleSwitchReload(ms) {
+    clearSwitchTimer();
+    switchTimer = setTimeout(function () {
+      switchTimer = null;
+      window.OCApp.reload();
+    }, ms);
+  }
+
   /* ---------- 数据加载与切换 ---------- */
 
   async function load() {
@@ -247,6 +334,9 @@
   }
 
   async function switchNode(group, node) {
+    if (!group || !node) return;   // 行找不到 / 属性缺失，静默跳过
+    // 先播「切换中」，再发请求 —— 用户立刻就能看到反馈
+    paintSwitch(group, node, 'switching');
     try {
       await window.OCApp.api('/proxies/' + encodeURIComponent(group), {
         method: 'PUT',
@@ -254,10 +344,17 @@
       });
       const g = proxies.find((x) => x.name === group);
       if (g) g.now = node;
+      paintSelection(group, node);
+      paintSwitch(group, node, 'switched', '已生效 ✓');
       window.OCApp.toast('已切换到 ' + node);
-      window.OCApp.reload();
+      setTimeout(function () { fadeSwitch(group, node); }, SWITCH_HOLD_MS - FADE_MS);
+      scheduleSwitchReload(SWITCH_HOLD_MS);
     } catch (e) {
+      paintSwitch(group, node, 'failed', '失败 ✗');
       window.OCApp.toast('切换失败: ' + e.message, 3000);
+      setTimeout(function () { fadeSwitch(group, node); }, SWITCH_FAIL_MS - FADE_MS);
+      // 失败也要重渲染一次，把「当前节点」拉回服务端的真实状态
+      scheduleSwitchReload(SWITCH_FAIL_MS);
     }
   }
 
@@ -316,6 +413,7 @@
                   <span class="node-right" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                     ${delaySpan(n, g.name)}
                     <span class="fav ${isFav(n) ? 'on' : ''}" data-fav="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}" title="${isFav(n) ? '取消收藏' : '收藏'}" style="cursor:pointer;font-size:16px;line-height:1;padding:2px 4px;color:${isFav(n) ? '#fbbf24' : '#6b7280'}">${isFav(n) ? '★' : '☆'}</span>
+                    <span class="sw" data-sw-for="${window.OCApp.esc(n)}" data-sw-group="${window.OCApp.esc(g.name)}"></span>
                     ${n === g.now ? '<span class="tick">✓</span>' : ''}
                   </span>
                 </div>
@@ -389,6 +487,7 @@
     },
 
     destroy: function () {
+      clearSwitchTimer();   // 别让延迟 reload 打-next 页面
       proxies = [];
       openGroup = null;
       loaded = false;      // 下次进页面重新加载
@@ -401,6 +500,7 @@
 
     // 下拉刷新用：清缓存后重新拉 /proxies
     refresh: function () {
+      clearSwitchTimer();
       epoch++;
       proxies = [];
       delays = {};

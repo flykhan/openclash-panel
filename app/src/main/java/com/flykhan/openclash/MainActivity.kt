@@ -3,6 +3,7 @@ package com.flykhan.openclash
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +19,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.flykhan.openclash.SecureStore
@@ -39,6 +41,17 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 状态栏透明，让前端页面背景透上来（CSS 里已有 padding-top: 30px 兜底，
+        // 加上 DecorFitsSystemWindows=false 后 WebView 会画到状态栏下面）。
+        // 导航栏保持原样，避免底部安全区算错。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        // 关掉系统给状态栏自动加的半透明对比度遮罩，否则取色结果会被冲淡
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+        }
+
         requestNotificationPermission()
 
         // 调试用：允许 chrome://inspect 附加
@@ -62,6 +75,8 @@ class MainActivity : AppCompatActivity() {
                 // 小米等 ROM 禁用了 input tap 注入，只能靠这个驱动页面测试
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
+                    // 页面加载完才能改 CSS 变量，所以取色注入放在这里
+                    injectThemeColors()
                     // 调试注入只执行一次：执行完立刻清掉 extra，
                     // 否则页面 reload 后会再次触发 onPageFinished，造成死循环
                     val rawJs = intent?.getStringExtra("js")
@@ -109,6 +124,53 @@ class MainActivity : AppCompatActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
     }
+
+    /**
+     * 把原生主题色（Android 12+ 由 DynamicColors 换成系统取色）同步给 WebView 里的 CSS。
+     *
+     * 为什么需要：DynamicColors 只作用于原生 View/状态栏，WebView 里的页面是纯 CSS，
+     * 不知道系统取色结果，所以这里读主题属性后覆盖 style.css 里的 :root 变量。
+     *
+     * 降级策略：API < 31 只有 Material3 内置色板（浅色偏白），而前端 style.css 是深色底
+     * （--bg #0a0a0f），照搬会让页面变成白底浅字直接不可读。所以低版本只同步强调色
+     * --accent，其余变量保留 CSS 里的深色兜底值。
+     */
+    private fun injectThemeColors() {
+        if (!::webView.isInitialized) return
+        val a = obtainStyledAttributes(
+            intArrayOf(
+                com.google.android.material.R.attr.colorPrimary,
+                com.google.android.material.R.attr.colorSurface,
+                com.google.android.material.R.attr.colorOnSurface,
+                android.R.attr.colorBackground
+            )
+        )
+        try {
+            val primary = a.getColor(0, 0xFF6366F1.toInt())
+            val js = buildString {
+                append("document.documentElement.style.setProperty('--accent','#")
+                append(cssHex(primary))
+                append("');")
+                if (Build.VERSION.SDK_INT >= 31) {
+                    append("document.documentElement.style.setProperty('--card','#")
+                    append(cssHex(a.getColor(1, 0xFF15151D.toInt())))
+                    append("');")
+                    append("document.documentElement.style.setProperty('--bg','#")
+                    append(cssHex(a.getColor(3, 0xFF0F0F17.toInt())))
+                    append("');")
+                    append("document.documentElement.style.setProperty('--text','#")
+                    append(cssHex(a.getColor(2, 0xFFE6E6F0.toInt())))
+                    append("');")
+                }
+            }
+            webView.evaluateJavascript(js, null)
+        } finally {
+            a.recycle()
+        }
+    }
+
+    /** ARGB int -> #rrggbb（丢掉 alpha，CSS 变量用不到） */
+    private fun cssHex(argb: Int): String = String.format("%06x", argb and 0xFFFFFF)
 
     private fun loadSecureConfig() {
         lifecycleScope.launch(Dispatchers.IO) {
