@@ -613,6 +613,145 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 }
 .seg button:active { transform: scale(.98); }
 
+/* ══════════════════════════════════════════════════════════════════
+   设置页的折叠分组（page-settings.js 的 6 个 <section class="group">）
+
+   为什么选择器写成 section[data-group] 而不是裸 .group：
+   `.group` 这个类名在 page-proxy.js（策略组）和 page-sub.js（订阅行）里
+   已经在用，语义完全不同（那两处是「一行」不是「一个折叠区」）。
+   设置页的分组带 data-group 属性，用属性选择器就把两边彻底隔开了，
+   不用去改那两个文件的类名，也不会误伤。
+
+   层级：组头 15px/600/--text + 右箭头（可点），组内字段 12px/400/--muted
+   （不可点）。区分靠「能不能点 + 有没有箭头 + 有没有摘要」，不靠颜色 ——
+   深色主题下 --text 和 --muted 的差别在低亮度屏幕上会糊掉，而且
+   WCAG 1.4.1 不允许只靠颜色传达状态。
+   ══════════════════════════════════════════════════════════════════ */
+section[data-group] {
+  /* 必须显式写 display:block。上面 186 行那条裸 .group 规则是给代理页 / 订阅页
+     的「一行」用的（display:flex + space-between），而设置页复用了同一个类名。
+     不覆盖的话 section 会变成 flex 容器，组头和组体被排成左右两列 —— headless
+     Chrome 实测：组头跑到内容中间、字段全挤到右边，整页不可用。 */
+  display: block;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  /* 深色底上 1.37:1 的描边几乎看不见，靠顶边一道高光把卡片「抬」起来 */
+  box-shadow: inset 0 1px 0 var(--card-hi);
+  margin-bottom: var(--space-3);
+  overflow: hidden;              /* 组头按下时的高光不要溢出圆角 */
+}
+
+/* 组头：整行可点，48px 是安卓无障碍的触控下限（iOS 是 44pt） */
+section[data-group] .group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-3) var(--space-4);
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+section[data-group] .group-head:active { background: var(--card2); }
+/* 标题不被压扁；摘要吃掉剩余空间。
+   设计文档写的是 max-width:55%，实测在「SSH 订阅管理」这种长标题下会把摘要
+   压成「root@192.168.1.1:…」（主机和端口都被吃掉），反而不如让它用满剩余空间、
+   真的放不下再省略号。 */
+section[data-group] .group-title { flex: 0 0 auto; }
+section[data-group] .group-sum {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 箭头只占一个字形宽，避免「▾」和「▴」宽度不同导致组头轻微抖动 */
+section[data-group] .group-chevron {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+/* 箭头直接换字形，不用 transform:rotate()。
+   为什么不用旋转：旋转方案依赖「▾ 是默认态、展开时转 180°」这个前提，而首帧的
+   aria-expanded 是按配置推导的（可能是 false）。CSS 加载顺序或状态推导一旦出岔子，
+   箭头就会和实际展开状态反着指 —— 本次实测就遇到过「已展开却显示 ▲」。
+   换字形没有这层耦合：字形本身就是状态，且同样满足 WCAG 1.4.1（不靠颜色）。 */
+section[data-group] .group-head[aria-expanded="true"] .group-chevron::before {
+  content: "▴";
+}
+section[data-group] .group-head[aria-expanded="false"] .group-chevron::before {
+  content: "▾";
+}
+
+/* 折叠动画：grid-template-rows 0fr → 1fr，不用测高度。
+   拍错数字的 max-height 降级是「内容被裁掉」；grid 的降级只是「没动画但
+   功能正确」。
+
+   ⚠️ 这里必须多一层 .group-inner，不能把 0fr/1fr 直接写在 .group-body 上：
+   0fr 要生效，承载它的元素得是**网格项**（grid item）—— 也就是它自己得被
+   父级 grid 容器排布。而 .group-body 本身就是那个 grid 容器（display:grid），
+   容器自己的 grid-template-rows 只是描述「里面怎么分行」，折不起来。
+   实测：直接写在 .group-body 上时 grid-template-rows 被解析成一堆像素轨道
+   （18px 45px 40px …），折叠组高度 561px，一点没折。
+
+   overflow:hidden 同样关键：网格项的 min-height:auto 在 overflow 非 visible
+   时按 0 算，否则 0fr 轨道会被内容的最小高度撑住。 */
+section[data-group] .group-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows .25s cubic-bezier(.4, 0, .2, 1);
+}
+section[data-group] .group-inner {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+section[data-group].collapsed .group-body {
+  grid-template-rows: 0fr;
+}
+/* 内容整体的左右留白与主区域对齐（x=16）。放内层 div 上而不是 .group-body 上：
+   .group-body 自己就是 grid 容器，它的 padding 会跟着 0fr 一起被压掉。 */
+section[data-group] .group-inner > *:first-child { margin-top: var(--space-3); }
+section[data-group] .group-inner > *:last-child { margin-bottom: var(--space-4); }
+
+/* 组内操作按钮：和字段同宽，别让它们缩成一小条 */
+section[data-group] .group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+section[data-group] .group-actions .btn { flex: 1 1 auto; margin: 0; }
+/* 危险操作（清除全部配置）单独一段，和上面的常规设置拉开距离 */
+section[data-group] .group-danger {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* 老 WebView 兜底：inert 是 Chrome 102+ 才有。transitionend 之后（动画已经
+   结束，不会再「啪」地闪一下）加 .no-inert，用 visibility 把内容从 Tab 序列
+   和 TalkBack 里彻底摘掉 —— overflow:hidden + 0fr 只是视觉裁剪，DOM 里的
+   input 仍然能被 Tab 聚焦、仍然会被读屏读出来。 */
+section[data-group].no-inert .group-body {
+  visibility: hidden;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .node.switching .sw,
   .node.switched .sw,
@@ -630,7 +769,9 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   input,
   textarea,
   .hist-range button,
-  .seg button { transition: none !important; }
+  .seg button,
+  /* 折叠分组：动效跟随系统偏好，关过渡后展开/收起直接跳变 */
+  section[data-group] .group-body { transition: none !important; }
   .btn:active,
   .btn.ghost:active,
   .seg button:active,

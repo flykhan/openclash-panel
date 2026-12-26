@@ -1,19 +1,47 @@
-/* 设置页 —— 路由器与 SSH 凭据 */
+/* 设置页 —— 路由器与 SSH 凭据
+ *
+ * i18n：本页所有用户可见文案都走 t()。取词时机一律是**渲染/调用时**，
+ * 不要在模块作用域提前算好字符串 —— 切换语言靠 app.js 监听 oc:langchange
+ * 后整页重绘，模块只加载一次，提前算出来的常量会一直停在旧语言上。
+ */
 (function () {
   'use strict';
 
   const LS_KEY = 'oc_cfg_v1';
 
+  // i18n 取词。i18n.js / app.js 没起来时退回 key 本身，页面不至于白屏。
+  // 页面里取翻译一律走 window.OCApp.t（那层有兜底），不要直接调 window.OCI18n。
+  const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+
   // 密钥输入框的占位符。密钥不再回填明文（见 render 里的 secretSaved /
   // sshPassSaved），「这台已经存过密钥」这件事只能靠占位符表达。
-  const PH_SECRET = 'LuCI → 服务 → OpenClash → 插件设置 → 外部控制';
-  const PH_SSH_PASS = '路由器 root 密码';
-  const PH_SAVED = '已保存，留空表示不修改';
+  //
+  // 写成函数而不是常量：语言切换后整页重绘，占位符必须跟着换。
+  const PH_SECRET = () => t('common.secretPath');
+  const PH_SSH_PASS = () => t('settings.sshPassPh');
+  const PH_SAVED = () => t('settings.passSavedPh');
 
-  // i18n 取词。第一步只用于语言卡片自己的标题，本页其余文案还是硬编码中文
-  // （第二步由另一个 agent 批量翻）。
-  function t(key) {
-    return window.OCApp && typeof window.OCApp.t === 'function' ? window.OCApp.t(key) : key;
+  /**
+   * 取一个**尚未进 i18n.js** 的文案。
+   *
+   * 为什么要这层兜底：6 个折叠分组是刚重构出来的新结构，组标题、组头摘要、
+   * 「历史功能已下线」这些文案在 docs/I18N_INVENTORY.md（381 条）里没有对应行，
+   * 所以 i18n.js 里没有 key。本轮约束是「不改 i18n.js，缺 key 报给上游」，
+   * 于是这里先给中文兜底：key 存在就用翻译，不存在就显示中文，页面不会露出
+   * 一堆 settings.xxx 字面量。i18n.js 补上 key 之后这层自动失效（不用再改代码）。
+   *
+   * 用法：tf('settings.groupConnection', '当前连接')
+   */
+  function tf(key, fallback) {
+    const v = t(key);
+    return v === key ? fallback : v;
+  }
+
+  // tf + {0} 插值。用在「key 还没进 i18n.js」的兜底文案上。
+  function tfmt(key, fallback, ...args) {
+    return tf(key, fallback).replace(/\{(\d+)\}/g, function (m, i) {
+      return args[i] !== undefined ? String(args[i]) : m;
+    });
   }
 
   // 导入 / 导出表单的界面状态。
@@ -33,6 +61,31 @@
     failoverEnabled: false,
     failoverRunning: false,
     failoverFavorites: -1,
+    // 6 个折叠分组的展开/收起状态，key 是 data-group 的值。
+    //
+    // 为什么放模块作用域：和上面的 exportOpen 同一个理由 —— OCApp.reload() 会
+    // 整页重建 <main>，而模块 IIFE 只加载一次，所以这个对象能跨重绘存活。
+    // 只记会话内，不写 localStorage（设计文档 §3.2）。
+    groupState: {},
+    // 哪些组是**用户亲手点过**的。
+    //
+    // 为什么必须分开记：默认态是从配置推导的（defaultExpanded），而配置在真机上
+    // 是异步注入的 —— 首帧 render 时 OCApp.cfg 还是 null，等 __ocInitConfig
+    // 送到内存里已经重绘过一次了。如果默认态也像用户选择一样被缓存，首帧那份
+    // 「未配置 → 当前连接展开」就会被钉死，配置到了也不收起来。
+    // 于是：用户点过的组以 groupState 为准，没点过的组每次 bind() 重新推导。
+    groupTouched: {},
+  };
+
+  // 每个分组面板的 DOM id。aria-controls 要指向它，所以集中在一处，
+  // 避免 render 的模板字符串和这里各写一份、改一边漏一边。
+  const GROUP_PANEL_ID = {
+    connection: 'grp-connection',
+    routers: 'grp-routers',
+    automation: 'grp-automation',
+    ssh: 'grp-ssh',
+    backup: 'grp-backup',
+    app: 'grp-app',
   };
 
   /**
@@ -51,20 +104,30 @@
    */
   let editingId = null;
 
+  /**
+   * 是否处于「新建路由器」状态。
+   *
+   * 以前它是 bind() 里的闭包变量。问题在于：任何让 bind() 重跑的操作
+   * （下拉刷新兜底只调 bind、不重建 DOM）都会把它静默重置成 false，
+   * 「添加路由器」就变成了「编辑当前激活的那台」。和 editingId 一样提到
+   * 模块作用域（设计文档 §5.1 第 1 条，两者靠「互斥」约定配合）。
+   */
+  let creatingNew = false;
+
   // 开关下面的说明文字。分情况说清楚「为什么现在还不能自动切」，
   // 而不是只给一个开关让用户自己猜。
   function failoverHint() {
-    if (!ui.failoverLoaded) return '正在读取状态…';
+    if (!ui.failoverLoaded) return t('settings.failoverLoading');
     if (ui.failoverFavorites === 0) {
-      return '需要先收藏节点：在「代理」页点节点卡片上的星标收藏，至少有 1 个收藏才能自动切换。';
+      return t('settings.failoverNoFav');
     }
     if (!ui.failoverRunning) {
-      return '已保存。开启下面的「常驻通知」后才会生效 —— 自动切换跑在常驻通知服务里。';
+      return t('settings.failoverSavedHint');
     }
     if (ui.failoverEnabled) {
-      return '已开启：每 30 秒探测一次当前节点，连续约 90 秒不可用就自动切到收藏的备用节点。';
+      return t('settings.failoverOn');
     }
-    return '已关闭：节点挂了不会自动切，需要手动切换。';
+    return t('settings.failoverOff');
   }
 
   // 只改 DOM 不整页重绘：状态是异步读回来的，reload() 会让页面闪一下
@@ -76,6 +139,148 @@
     }
     const hint = document.querySelector('#failover-hint');
     if (hint) hint.textContent = failoverHint();
+    // 自愈状态也会影响「自动化」组头的摘要，顺手一起刷新
+    refreshGroupSummaries();
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     折叠分组
+
+     三条硬约束（设计文档 §5.4，都是踩过的坑）：
+     1. 只切 class，**不调 OCApp.reload()**。reload 会重建整个 <main>，
+        新 DOM 没有过渡起点，动画一定失效，用户还会看到页面闪一下。
+     2. 动画用 grid-template-rows 0fr → 1fr，不用 max-height —— 后者要拍一个
+        数字，拍小了内容被裁。grid 的降级只是「没动画」，功能仍然正确。
+     3. 折叠时必须设 inert：overflow:hidden + 0fr 只是视觉裁剪，DOM 里的
+        input 仍然能被 Tab 聚焦、仍然会被 TalkBack 读出来。
+        inert 是 Chrome 102+；老 WebView 上由 .no-inert 的 visibility 兜底。
+     ══════════════════════════════════════════════════════════════════ */
+
+  // 默认展开规则：按「配置是否完整」推导，不写死。
+  // 没配完的组必须让用户看见，否则新用户卡在第一个屏上。
+  function defaultExpanded(key) {
+    const c = window.OCApp.cfg || {};
+    if (key === 'connection') return !(c.host && c.secret);
+    if (key === 'ssh') return !c.sshPassword;
+    if (key === 'routers') return (window.OCApp.routers ? window.OCApp.routers() : []).length <= 1;
+    return false;   // 其他一律折叠：低频，且折叠后组头仍有摘要可判断状态
+  }
+
+  // 组头右侧那行摘要。AOSP 设置指南要求「设置项和它们的当前值都呈现在顶层
+  // 屏幕上」，所以折叠起来也得能看出这组是什么状态。
+  // 390px 下摘要最多放 15~20 个汉字，长了一律走省略号，不放关键信息。
+  // 返回**纯文本**：render 里用 textContent 写、refreshGroupSummaries() 里也用
+  // textContent 写，两条路都不经过 innerHTML，所以这里不做 HTML 转义。
+  function groupSummary(key) {
+    const c = window.OCApp.cfg || {};
+    if (key === 'connection') {
+      if (!c.host) return tf('settings.summaryNotConfigured', '未配置');
+      return c.host + ':' + (c.port || '9090');
+    }
+    if (key === 'routers') {
+      const list = window.OCApp.routers ? window.OCApp.routers() : [];
+      if (!list.length) return tf('settings.summaryNoRouter', '还没有路由器');
+      const active = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+      const name = active ? (active.displayName || active.name || active.host) : '';
+      // 「N 台 · 当前：xxx」在英文里是「N routers · Current: xxx」，
+      // 数量和单位必须由同一条 key 决定，不能拼 ' 台' 这种语言相关片段。
+      return tfmt('settings.summaryRouterCount', '{0} 台', list.length) +
+        (name ? ' · ' + tfmt('settings.summaryCurrent', '当前：{0}', name) : '');
+    }
+    if (key === 'automation') {
+      if (!ui.failoverLoaded) return t('settings.failoverLoading');
+      return ui.failoverEnabled
+        ? tf('settings.summaryFailoverOn', '自动切换已开启')
+        : tf('settings.summaryFailoverOff', '自动切换已关闭');
+    }
+    if (key === 'ssh') {
+      const user = c.sshUser || 'root';
+      const port = c.sshPort || '22';
+      return user + '@' + (c.host || '…') + ':' + port +
+        (c.sshPassword
+          ? ' · ' + tf('settings.summarySshPassSaved', '密码已存')
+          : ' · ' + tf('settings.summarySshPassMissing', '未填密码'));
+    }
+    if (key === 'backup') return tf('settings.summaryBackup', '导出 / 导入加密文件');
+    if (key === 'app') {
+      const lang = window.OCApp.currentLang ? window.OCApp.currentLang() : 'zh-CN';
+      return lang === 'en' ? 'English' : '简体中文';
+    }
+    return '';
+  }
+
+  // 同上，但要塞进 HTML 属性/文本位置时用（render 的模板字符串里）。
+  // 单独一个函数是为了「摘要文本只在一处生成」，转义各走各的。
+  function groupSummaryHtml(key) {
+    return window.OCApp.esc(groupSummary(key));
+  }
+
+  // 刷新所有组头摘要。**不重绘**，只改文本节点。
+  //
+  // 为什么需要它：摘要里有异步数据 —— 自动化组的「自动切换已开启/已关闭」来自
+  // getFailoverStatus 的回包，而 render() 是同步的，那时还没回来。不刷新的话
+  // 折叠起来会一直显示「读取状态…」（用户看到的是一句永远不结束的废话）。
+  function refreshGroupSummaries() {
+    const secs = document.querySelectorAll('section[data-group]');
+    for (let i = 0; i < secs.length; i++) {
+      const sum = secs[i].querySelector('.group-sum');
+      if (sum) sum.textContent = groupSummary(secs[i].getAttribute('data-group'));
+    }
+  }
+
+  // 把一个分组切到目标状态。只动 DOM，不重绘。
+  function setGroupState(sec, expanded, focusHead) {
+    const body = sec.querySelector('.group-body');
+    const head = sec.querySelector('.group-head');
+    if (!body || !head) return;
+    sec.classList.toggle('collapsed', !expanded);
+    head.setAttribute('aria-expanded', String(expanded));
+    // inert：折叠时内容不可聚焦、不进无障碍树（Chrome 102+）
+    body.inert = !expanded;
+    // 老 WebView 兜底：inert 不存在时，transitionend 之后再加 .no-inert，
+    // 让 visibility:hidden 把内容从 Tab 序列和 TalkBack 里彻底摘掉。
+    // 等 transitionend 再加是为了不打断收起动画（立刻 hidden 会「啪」地消失）。
+    if (expanded) {
+      sec.classList.remove('no-inert');
+    }
+    if (!expanded && focusHead && body.contains(document.activeElement)) {
+      // 焦点在折叠内容里时，收起会让它掉到 document.body —— 拉回组头
+      head.focus();
+    }
+  }
+
+  // 首次渲染 / 重绘后套用状态。
+  // 用户点过的组以 ui.groupState 为准（否则每次 reload 都会把用户折叠过的组
+  // 弹回来）；没点过的组每次重新按配置推导 —— 见 ui.groupTouched 的注释。
+  function applyGroupStates() {
+    const secs = document.querySelectorAll('section[data-group]');
+    for (let i = 0; i < secs.length; i++) {
+      const key = secs[i].getAttribute('data-group');
+      const touched = Object.prototype.hasOwnProperty.call(ui.groupTouched, key);
+      const expanded = touched ? !!ui.groupState[key] : defaultExpanded(key);
+      ui.groupState[key] = expanded;
+      setGroupState(secs[i], expanded, false);
+    }
+    refreshGroupSummaries();
+  }
+
+  // 组头点击。写成分离函数是为了能单测（测试里直接调，不用真的派发点击）。
+  function toggleGroup(sec) {
+    const head = sec.querySelector('.group-head');
+    if (!head) return;
+    const expanded = head.getAttribute('aria-expanded') === 'true';
+    const next = !expanded;
+    if (!next) {
+      setGroupState(sec, false, true);
+    } else {
+      // 先摘掉老 WebView 的 visibility 兜底，下一帧再展开 —— 顺序反了
+      // 会先跳到可见、动画还没开始，看起来像「闪一下再展开」。
+      sec.classList.remove('no-inert');
+      setGroupState(sec, true, false);
+    }
+    const key = sec.getAttribute('data-group');
+    ui.groupState[key] = next;
+    ui.groupTouched[key] = true;
   }
 
   window.PageSettings = {
@@ -101,167 +306,226 @@
           <div style="padding:10px 12px;border-radius:10px;background:${isActive ? 'rgba(99,102,241,.18)' : 'var(--card2)'};margin-bottom:8px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px">
               <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${window.OCApp.esc(r.displayName || r.name || r.host)}</div>
-              ${isActive ? '<span style="font-size:11px;color:var(--green);flex-shrink:0">当前</span>' : ''}
+              ${isActive ? '<span style="font-size:11px;color:var(--green);flex-shrink:0">' + t('common.current') + '</span>' : ''}
             </div>
-            <div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:8px">${window.OCApp.esc(r.host)}:${window.OCApp.esc(r.port)}${r.favorites && r.favorites.length ? ' · ' + r.favorites.length + ' 个收藏' : ''}</div>
+            <div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:8px">${window.OCApp.esc(r.host)}:${window.OCApp.esc(r.port)}${r.favorites && r.favorites.length ? ' · ' + tfmt('settings.summaryFavorites', '{0} 个收藏', r.favorites.length) : ''}</div>
             <div style="display:flex;gap:6px">
-              ${isActive ? '' : '<button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="switch-router" data-id="' + window.OCApp.esc(r.id) + '">切换</button>'}
-              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="edit-router" data-id="${window.OCApp.esc(r.id)}">编辑</button>
-              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1;color:var(--red)" data-act="del-router" data-id="${window.OCApp.esc(r.id)}">删除</button>
+              ${isActive ? '' : '<button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="switch-router" data-id="' + window.OCApp.esc(r.id) + '">' + t('common.switch') + '</button>'}
+              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1" data-act="edit-router" data-id="${window.OCApp.esc(r.id)}">${t('common.edit')}</button>
+              <button class="btn ghost" style="margin:0;padding:6px 10px;font-size:12px;flex:1;color:var(--red)" data-act="del-router" data-id="${window.OCApp.esc(r.id)}">${t('common.delete')}</button>
             </div>
           </div>
         `;
       }).join('');
 
-      // 配置迁移卡片。表单默认折叠，点开才出现 —— 设置页已经够长了。
-      const backupCard = `
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:4px">配置导入 / 导出</div>
-          <div class="hint" style="margin-top:0">把全部路由器（含 Dashboard Secret 和 SSH 密码）加密导出成一个文件，换手机或重装后导回来。导出时设的密码就是导入时的钥匙。</div>
+      // 「备份与迁移」组的内容。组头已经接管了标题（「备份与迁移」），
+      // 所以这里不再重复一张 .card 和一个 600 字重的标题 div。
+      const backupBody = `
+          <div class="hint" style="margin-top:0">${t('settings.transferHint')}</div>
           <div style="display:flex;gap:6px;margin-top:10px">
-            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-export">导出配置</button>
-            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-import">导入配置</button>
+            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-export">${t('settings.exportConfig')}</button>
+            <button class="btn ghost" style="margin:0;flex:1" data-act="toggle-import">${t('settings.importConfig')}</button>
           </div>
-          ${ui.lastExportPath ? '<div class="hint">导出文件：<code>' + window.OCApp.esc(ui.lastExportPath) + '</code></div>' : ''}
+          ${ui.lastExportPath ? '<div class="hint">' + t('settings.exportedFile') + ' <code>' + window.OCApp.esc(ui.lastExportPath) + '</code></div>' : ''}
 
           <div style="display:${ui.exportOpen ? 'block' : 'none'};margin-top:12px">
-            <label>导出密码（至少 8 位）</label>
-            <input id="f-export-pass" type="password" placeholder="至少 8 位，导入时要用" value="${window.OCApp.esc(ui.exportPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
-            <div class="hint" style="margin-top:6px">密码不保存在任何地方，忘了就解不开这个文件。</div>
-            <button class="btn" data-act="do-export" style="margin-top:8px">生成加密文件</button>
+            <label>${t('settings.exportPassword')}</label>
+            <input id="f-export-pass" type="password" placeholder="${t('settings.exportPasswordPh')}" value="${window.OCApp.esc(ui.exportPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <div class="hint" style="margin-top:6px">${t('settings.exportPasswordHint')}</div>
+            <button class="btn" data-act="do-export" style="margin-top:8px">${t('settings.generateFile')}</button>
           </div>
 
           <div style="display:${ui.importOpen ? 'block' : 'none'};margin-top:12px">
-            <label>粘贴导出的 JSON</label>
-            <textarea id="f-import-json" placeholder="把 oc-export-xxx.json 的内容整段粘贴到这里" style="min-height:130px;resize:vertical;font-family:monospace;font-size:12px;line-height:1.5">${window.OCApp.esc(ui.importText)}</textarea>
-            <label>导出时用的密码</label>
-            <input id="f-import-pass" type="password" placeholder="导出时设的密码" value="${window.OCApp.esc(ui.importPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
-            <button class="btn" data-act="do-import" style="margin-top:8px">导入</button>
+            <label>${t('settings.importJson')}</label>
+            <textarea id="f-import-json" placeholder="${t('settings.importJsonPh')}" style="min-height:130px;resize:vertical;font-family:monospace;font-size:12px;line-height:1.5">${window.OCApp.esc(ui.importText)}</textarea>
+            <label>${t('settings.importPassword')}</label>
+            <input id="f-import-pass" type="password" placeholder="${t('settings.importPasswordPh')}" value="${window.OCApp.esc(ui.importPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button class="btn" data-act="do-import" style="margin-top:8px">${t('common.import')}</button>
           </div>
-        </div>
       `;
 
-      // 故障自愈卡片。放在「常驻通知」和「帮助」之间：它依赖常驻通知服务，
-      // 挨着放用户一眼能看出两者的关系。
-      const failoverCard = `
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:4px">节点故障自愈</div>
-          <div class="hint" style="margin-top:0">当前节点连续不可用时，自动切到收藏的备用节点，并在通知栏告诉你。默认关闭。</div>
+      // 「自动化」组里的故障自愈小节。它和「常驻通知」是同一个依赖关系
+      // （自愈跑在常驻通知服务里），所以放进同一组，挨着排。
+      const failoverBody = `
+          <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.failoverTitle')}</div>
+          <div class="hint" style="margin-top:4px">${t('settings.failoverHint')}</div>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:15px">
-            <span>自动切换到备用节点</span>
+            <span>${t('settings.failoverToggle')}</span>
             <input id="f-failover" type="checkbox" style="width:22px;height:22px;flex-shrink:0"${ui.failoverEnabled ? ' checked' : ''}${ui.failoverFavorites === 0 ? ' disabled' : ''}>
           </label>
           <div class="hint" id="failover-hint" style="margin-top:8px">${window.OCApp.esc(failoverHint())}</div>
-        </div>
       `;
 
-      // 语言卡片。放在「帮助」前面：都是「App 本身的行为」而不是「路由器配置」。
+      // 「App 设置」组里的语言小节。语言是 App 级偏好，不指向任何路由器。
       const curLang = window.OCApp.currentLang ? window.OCApp.currentLang() : 'zh-CN';
-      const langCard = `
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:8px">${t('settings.language')}</div>
-          <select id="f-lang" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:15px">
+      const langBody = `
+          <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.language')}</div>
+          <select id="f-lang" style="width:100%;margin-top:8px;padding:12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:15px">
             <option value="zh-CN"${curLang === 'zh-CN' ? ' selected' : ''}>简体中文</option>
             <option value="en"${curLang === 'en' ? ' selected' : ''}>English</option>
           </select>
-        </div>
       `;
 
-      // 外观卡片（主题 + 按钮风格）。
-      //
-      // 文案硬编码中文、没走 t()：i18n 的 key 表在 i18n.js 里，那个文件本轮明确
-      // 不在改动范围内。等批量翻译那步做完，把这几个字符串换成 t('settings.appearance')
-      // 之类即可，结构不用动。
+      // 外观小节（主题 + 按钮风格）。
       //
       // 用分段选择器而不是 <select>：三四个选项用下拉要点两次，分段选择器一次到位，
       // 而且当前项一直可见 —— 设置项和它的当前值应该待在同一屏（AOSP 设置指南）。
+      //
+      // 选项文字存 key、渲染时取词（不能像以前那样写死中文数组）：切换语言靠
+      // 整页重绘，这里必须是 t() 现算。
       const curTheme = window.OCApp.theme ? window.OCApp.theme() : 'dark';
       const curBtnStyle = window.OCApp.btnStyle ? window.OCApp.btnStyle() : 'filled';
-      const THEME_OPTS = [['dark', '深色'], ['amoled', '纯黑'], ['soft', '柔和']];
-      const BTN_OPTS = [['filled', '填充'], ['outlined', '描边'], ['soft', '柔和'], ['ghost', '幽灵']];
+      const THEME_OPTS = [
+        ['dark', t('settings.themeDark')],
+        ['amoled', t('settings.themeAmoled')],
+        ['soft', t('settings.themeSoft')],
+      ];
+      const BTN_OPTS = [
+        ['filled', t('settings.btnFilled')],
+        ['outlined', t('settings.btnOutlined')],
+        ['soft', t('settings.btnSoft')],
+        ['ghost', t('settings.btnGhost')],
+      ];
       function segRow(attr, opts, cur) {
         return '<div class="seg">' + opts.map(function (o) {
           return '<button type="button" ' + attr + '="' + o[0] + '"' +
             (o[0] === cur ? ' class="on"' : '') + '>' + o[1] + '</button>';
         }).join('') + '</div>';
       }
-      const appearanceCard = `
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:4px">外观</div>
-          <div class="hint" style="margin-top:0">换主题和按钮风格立刻生效，退出 App 后保持。</div>
-          <label>主题</label>
+      const appearanceBody = `
+          <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.appearanceTitle')}</div>
+          <div class="hint" style="margin-top:4px">${t('settings.appearanceHint')}</div>
+          <label>${t('settings.theme')}</label>
           ${segRow('data-theme-opt', THEME_OPTS, curTheme)}
-          <label>按钮风格</label>
+          <label>${t('settings.btnStyle')}</label>
           ${segRow('data-btn-style-opt', BTN_OPTS, curBtnStyle)}
-        </div>
       `;
 
+      // 6 个折叠分组。组头是 <button>（原生键盘行为 + 对屏幕阅读器友好），
+      // 整行 48px 可点；.group-body 里是原来的字段，id 一个没改 ——
+      // bind() 里那 200 行保存逻辑因此一行都不用动。
+      //
+      // 每个组初始的 collapsed / inert 由 bind() 末尾的 applyGroupStates() 统一套，
+      // 这里不写死 aria-expanded="true"：写死了而状态推导说该折叠，
+      // 首帧就会出现「箭头朝下但内容是收起的」这种自相矛盾的画面。
+      const groupHead = function (key, title) {
+        return `
+          <button type="button" class="group-head" data-act="toggle-group"
+                  aria-expanded="true" aria-controls="${GROUP_PANEL_ID[key]}">
+            <span class="group-title">${title}</span>
+            <span class="group-sum">${groupSummaryHtml(key)}</span>
+            <!-- 字形由 CSS 按 aria-expanded 提供（▾ 收起 / ▴ 展开），
+                 这里不放字面量：两处都写一份，改一处漏一处就会箭头反着指 -->
+            <span class="group-chevron" aria-hidden="true"></span>
+          </button>`;
+      };
+
       return `
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:8px">路由器</div>
-          ${routerList || '<div class="hint" style="margin:0 0 8px">还没有添加路由器</div>'}
-          <button class="btn ghost" data-act="add-router" style="margin-top:4px">+ 添加路由器</button>
-        </div>
+        <!-- 1. 当前连接：默认展开（host 或 secret 没配完时）。
+             保存 / 测试连接都放在组内 —— 原来保存按钮在所有卡片之后，
+             离它读的字段隔了两屏。 -->
+        <section class="group" data-group="connection">
+          ${groupHead('connection', tf('settings.groupConnection', '当前连接'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.connection}">
+            <div class="group-inner">
+            <label>${t('settings.backendType')}</label>
+            <select id="f-backend" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:15px">
+              <option value="mihomo">${t('settings.backendMihomo')}</option>
+              <option value="singbox" disabled>${t('settings.backendSingbox')}</option>
+              <option value="adguard" disabled>${t('settings.backendAdguard')}</option>
+            </select>
+            <label>${t('settings.routerName')}</label>
+            <input id="f-name" placeholder="${t('settings.routerNamePh')}" value="">
+            <label>${t('settings.apiAddress')}</label>
+            <input id="f-host" placeholder="192.168.1.1" value="${window.OCApp.esc(c.host || '')}" inputmode="url" autocapitalize="none" spellcheck="false">
+            <label>${t('common.port')}</label>
+            <input id="f-port" placeholder="9090" value="${window.OCApp.esc(c.port || '9090')}" inputmode="numeric">
+            <label>Dashboard Secret</label>
+            <input id="f-secret" placeholder="${secretSaved ? PH_SAVED() : PH_SECRET()}" value="" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <div class="group-actions">
+              <button class="btn" data-act="save">${t('settings.saveToCurrent')}</button>
+              ${window.OCApp.cfg ? '<button class="btn ghost" data-act="test">' + t('settings.testConnection') + '</button>' : ''}
+            </div>
+            </div>
+          </div>
+        </section>
 
-        ${backupCard}
+        <!-- 2. 路由器 -->
+        <section class="group" data-group="routers">
+          ${groupHead('routers', t('settings.routersTitle'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.routers}">
+            <div class="group-inner">
+              ${routerList || '<div class="hint" style="margin:0 0 8px">' + t('settings.noRouters') + '</div>'}
+              <button class="btn ghost" data-act="add-router" style="margin-top:4px">${t('settings.addRouter')}</button>
+            </div>
+          </div>
+        </section>
 
-        ${failoverCard}
+        <!-- 3. 自动化：故障自愈 + 常驻通知。前者跑在后者里，挨着放 -->
+        <section class="group" data-group="automation">
+          ${groupHead('automation', tf('settings.groupAutomation', '自动化'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.automation}">
+            <div class="group-inner">
+              ${failoverBody}
+              <div style="font-weight:600;font-size:var(--fs-base);margin-top:var(--space-5)">${t('settings.persistentNotif')}</div>
+              <div class="hint" style="margin-top:4px">${t('settings.notifHint')}</div>
+              <div class="group-actions">
+                <button class="btn ghost" data-act="start-monitor">${t('settings.startNotif')}</button>
+                <button class="btn ghost" data-act="stop-monitor">${t('settings.stopNotif')}</button>
+              </div>
+            </div>
+          </div>
+        </section>
 
-        ${langCard}
+        <!-- 4. SSH 订阅管理：独立凭证，和 mihomo API 是两套认证 -->
+        <section class="group" data-group="ssh">
+          ${groupHead('ssh', tf('settings.groupSsh', 'SSH 订阅管理'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.ssh}">
+            <div class="group-inner">
+              <div class="hint" style="margin-top:0">${t('settings.sshHint')}</div>
+              <label>${t('settings.username')}</label>
+              <input id="f-sshuser" placeholder="root" value="${window.OCApp.esc(c.sshUser || 'root')}" autocapitalize="none">
+              <label>${t('common.port')}</label>
+              <input id="f-sshport" placeholder="22" value="${window.OCApp.esc(c.sshPort || '22')}" inputmode="numeric">
+              <label>${t('settings.password')}</label>
+              <input id="f-sshpass" type="password" placeholder="${sshPassSaved ? PH_SAVED() : PH_SSH_PASS()}" value="" autocapitalize="none" autocomplete="off">
+            </div>
+          </div>
+        </section>
 
-        ${appearanceCard}
+        <!-- 5. 备份与迁移：低频高风险，和日常配置分开避免误触 -->
+        <section class="group" data-group="backup">
+          ${groupHead('backup', tf('settings.groupBackup', '备份与迁移'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.backup}">
+            <div class="group-inner">
+              ${backupBody}
+            </div>
+          </div>
+        </section>
 
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:8px">帮助</div>
-          <div class="hint" style="margin:0 0 10px">第一次用？重新走一遍三步引导。</div>
-          <button class="btn ghost" data-act="restart-onboarding">重新查看引导</button>
-        </div>
-
-        <div class="card">
-          <label>后端类型</label>
-          <select id="f-backend" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:15px">
-            <option value="mihomo">Mihomo / Clash Meta（OpenClash / PassWall）</option>
-            <option value="singbox" disabled>sing-box（未实现）</option>
-            <option value="adguard" disabled>AdGuard Home（未实现）</option>
-          </select>
-          <div class="hint" style="margin-top:6px">目前只支持 mihomo 内核。其他后端会在后续版本加入。</div>
-          <label>路由器名称</label>
-          <input id="f-name" placeholder="比如「家里」「公司」（可留空）" value="">
-          <label>Mihomo API 地址</label>
-          <input id="f-host" placeholder="192.168.1.1" value="${window.OCApp.esc(c.host || '')}" inputmode="url" autocapitalize="none" spellcheck="false">
-          <label>端口</label>
-          <input id="f-port" placeholder="9090" value="${window.OCApp.esc(c.port || '9090')}" inputmode="numeric">
-          <label>Dashboard Secret</label>
-          <input id="f-secret" placeholder="${secretSaved ? PH_SAVED : PH_SECRET}" value="" autocapitalize="none" autocorrect="off" spellcheck="false">
-        </div>
-
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:4px">SSH（订阅管理需要）</div>
-          <div class="hint" style="margin-top:0">用于更新订阅、切换配置。不开这个功能可以不填。</div>
-          <label>用户名</label>
-          <input id="f-sshuser" placeholder="root" value="${window.OCApp.esc(c.sshUser || 'root')}" autocapitalize="none">
-          <label>端口</label>
-          <input id="f-sshport" placeholder="22" value="${window.OCApp.esc(c.sshPort || '22')}" inputmode="numeric">
-          <label>密码</label>
-          <input id="f-sshpass" type="password" placeholder="${sshPassSaved ? PH_SAVED : PH_SSH_PASS}" value="" autocapitalize="none" autocomplete="off">
-        </div>
-
-        <div class="card">
-          <div style="font-weight:600;margin-bottom:4px">常驻通知</div>
-          <div class="hint" style="margin-top:0">在通知栏显示当前节点和实时速度，可以直接切节点。</div>
-          <button class="btn ghost" data-act="start-monitor" style="margin-top:10px">开启常驻通知</button>
-          <button class="btn ghost" data-act="stop-monitor">关闭常驻通知</button>
-        </div>
-
-        <button class="btn" data-act="save">保存到当前路由器</button>
-        ${window.OCApp.cfg ? '<button class="btn ghost" data-act="test">测试连接</button>' : ''}
-        ${window.OCApp.cfg ? '<button class="btn ghost" data-act="clear">清除全部配置</button>' : ''}
-
-        <div class="hint">
-          Dashboard Secret 位置：LuCI → <code>服务</code> → <code>OpenClash</code> → <code>插件设置</code> → <code>外部控制</code> 标签页
-          （英文界面叫 Dashboard Settings）。<br><br>
-          密钥等同于密码，请勿泄露。本 App 的配置存在本机，不上传任何地方。
-        </div>
+        <!-- 6. App 设置：语言 / 引导 / 清除 / 外观，都是「App 本身的行为」 -->
+        <section class="group" data-group="app">
+          ${groupHead('app', tf('settings.groupApp', 'App 设置'))}
+          <div class="group-body" id="${GROUP_PANEL_ID.app}">
+            <div class="group-inner">
+              ${langBody}
+              <label>${t('settings.replayOnboarding')}</label>
+              <div class="hint" style="margin-top:4px">${t('settings.helpHint')}</div>
+              <button class="btn ghost" data-act="restart-onboarding" style="margin-top:8px">${t('settings.replayOnboarding')}</button>
+              <!-- 历史 tab 下线告知。放这里而不是「备份与迁移」：这句话是
+                   「App 本身变了什么」，不是「怎么搬数据」；而且「备份与迁移」
+                   组里全是导入导出按钮，插一句说明会被当成操作提示。
+                   用 .hint（muted 小字）而不是警告样式：数据没丢，不必吓人。 -->
+              <div class="hint">${tf('settings.historyRemovedNotice', '流量历史已从导航栏移除。已采集的数据仍保留在本机，未删除。')}</div>
+              ${appearanceBody}
+              ${window.OCApp.cfg ? '<div class="group-danger"><button class="btn ghost" data-act="clear">' + t('settings.clearAll') + '</button></div>' : ''}
+              <div class="hint">
+                ${t('settings.secretLocation')} <code>${t('settings.luciServices')}</code> → <code>OpenClash</code> → <code>${t('settings.luciPluginSettings')}</code> → <code>${t('settings.luciExternalControl')}</code>${t('settings.luciTabSuffix')}<br><br>
+                ${t('settings.secretWarning')}
+              </div>
+            </div>
+          </div>
+        </section>
       `;
     },
 
@@ -275,7 +539,7 @@
           const sshUser = document.querySelector('#f-sshuser').value.trim() || 'root';
           const sshPort = document.querySelector('#f-sshport').value.trim() || '22';
           const sshPassword = document.querySelector('#f-sshpass').value;
-          if (!host) { window.OCApp.toast('请填写路由器地址'); return; }
+          if (!host) { window.OCApp.toast(t('settings.fillAddress')); return; }
           // 定「这次保存改的是哪台」，而且要在写任何数据之前定下来。
           // 编辑某台路由器 → 目标是它；否则（新建 / 直接改表单）→ 激活的那台。
           let target = null;
@@ -285,7 +549,7 @@
               // 正在编辑的那台不见了（比如刚被删掉）。这里绝不能退回
               // activeRouter() —— 那等于把表单里的内容写进另一台路由器，
               // 正是这个 bug 要修的行为。宁可让用户重来一次。
-              window.OCApp.toast('正在编辑的路由器已不存在，请重新选择', 4000);
+              window.OCApp.toast(t('settings.editingGone'), 4000);
               editingId = null;
               return;
             }
@@ -331,7 +595,7 @@
             const backendInput = document.querySelector('#f-backend');
             const backend = backendInput ? backendInput.value : 'mihomo';
             const profile = Object.assign({}, target || {}, {
-              name: typedName || (target && target.name) || '默认',
+              name: typedName || (target && target.name) || t('common.default'),
               backend: backend,
               host: host, port: port,
               sshUser: sshUser, sshPort: sshPort
@@ -342,19 +606,19 @@
             // 新建状态下不继承目标路由器的 id
             if (creatingNew) { delete profile.id; }
             if (!profile.host) {
-              window.OCApp.toast('请填写路由器地址');
+              window.OCApp.toast(t('settings.fillAddress'));
               return;
             }
             await window.OCApp.bridgeCall('saveProfile', { profile: profile });
             await window.OCApp.refreshRouters();
           } catch (e) {
-            window.OCApp.toast('保存失败: ' + e.message, 3000);
+            window.OCApp.toast(t('common.saveFailed', e.message), 3000);
             return;
           }
           // 这次编辑已经落盘，编辑态收尾。失败时（上面 catch 已 return）
           // 故意不清：重试还要打向同一台。
           editingId = null;
-          window.OCApp.toast('已保存');
+          window.OCApp.toast(t('common.saved'));
           window.OCApp.setView('proxy');
         });
       }
@@ -365,9 +629,9 @@
           test.disabled = true;
           try {
             const v = await window.OCApp.api('/version');
-            window.OCApp.toast('API 正常 · mihomo ' + ((v && v.version) || '?'));
+            window.OCApp.toast(t('settings.apiOk', (v && v.version) || '?'));
           } catch (e) {
-            window.OCApp.toast('API 失败: ' + e.message, 3000);
+            window.OCApp.toast(t('settings.apiFailed', e.message), 3000);
           } finally {
             test.disabled = false;
           }
@@ -381,7 +645,7 @@
           if (window.OCOnboarding && typeof window.OCOnboarding.start === 'function') {
             window.OCOnboarding.start();
           } else {
-            window.OCApp.toast('引导模块未加载');
+            window.OCApp.toast(t('settings.onboardingMissing'));
           }
         });
       }
@@ -423,7 +687,6 @@
       // 路由器管理
       // 「添加路由器」只进入新建状态，填完点保存才落盘。
       // 以前这里会立刻创建一条空记录，误点就留下垃圾数据（地址为空的路由器删都删不掉）。
-      let creatingNew = false;
       const addRouter = document.querySelector('[data-act="add-router"]');
       if (addRouter) {
         addRouter.addEventListener('click', () => {
@@ -438,12 +701,12 @@
           set('#f-secret', '');
           // 新建时密钥框是空的，占位符要从「已保存」切回原始提示，
           // 否则用户会以为新路由器已经存了密钥
-          setPh('#f-secret', PH_SECRET);
+          setPh('#f-secret', PH_SECRET());
           set('#f-sshuser', 'root');
           set('#f-sshport', '22');
           set('#f-sshpass', '');
-          setPh('#f-sshpass', PH_SSH_PASS);
-          window.OCApp.toast('填写地址和密钥后点保存');
+          setPh('#f-sshpass', PH_SSH_PASS());
+          window.OCApp.toast(t('settings.fillThenSave'));
           const hostInput = document.querySelector('#f-host');
           if (hostInput) {
             hostInput.focus();
@@ -457,21 +720,21 @@
           try {
             await window.OCApp.bridgeCall('setActive', { id: el.getAttribute('data-id') });
             await window.OCApp.refreshRouters();
-            window.OCApp.toast('已切换路由器');
+            window.OCApp.toast(t('settings.routerSwitched'));
             window.OCApp.reload();
-          } catch (e) { window.OCApp.toast('切换失败: ' + e.message); }
+          } catch (e) { window.OCApp.toast(t('common.switchFailed', e.message)); }
         });
       });
 
       document.querySelectorAll('[data-act="del-router"]').forEach((el) => {
         el.addEventListener('click', async () => {
-          if (!confirm('删除这台路由器的配置？')) return;
+          if (!confirm(t('settings.confirmDeleteRouter'))) return;
           try {
             await window.OCApp.bridgeCall('deleteProfile', { id: el.getAttribute('data-id') });
             await window.OCApp.refreshRouters();
-            window.OCApp.toast('已删除');
+            window.OCApp.toast(t('common.deleted'));
             window.OCApp.reload();
-          } catch (e) { window.OCApp.toast('删除失败: ' + e.message); }
+          } catch (e) { window.OCApp.toast(t('common.deleteFailed', e.message)); }
         });
       });
 
@@ -490,16 +753,16 @@
           // 密钥不回填明文。原生只回 hasSecret / hasSshPassword（见 MainActivity.profileToJson），
           // 所以「这台存过密钥」用占位符表达，留空保存就沿用原值。
           const sec = document.querySelector('#f-secret');
-          if (sec) { sec.value = ''; sec.placeholder = r.hasSecret ? PH_SAVED : PH_SECRET; }
+          if (sec) { sec.value = ''; sec.placeholder = r.hasSecret ? PH_SAVED() : PH_SECRET(); }
           const su = document.querySelector('#f-sshuser'); if (su) su.value = r.sshUser || 'root';
           const sp = document.querySelector('#f-sshport'); if (sp) sp.value = r.sshPort || '22';
           const sw = document.querySelector('#f-sshpass');
-          if (sw) { sw.value = ''; sw.placeholder = r.hasSshPassword ? PH_SAVED : PH_SSH_PASS; }
+          if (sw) { sw.value = ''; sw.placeholder = r.hasSshPassword ? PH_SAVED() : PH_SSH_PASS(); }
           const nm = document.querySelector('#f-name');
           if (nm) nm.value = r.name || '';
           const bk = document.querySelector('#f-backend');
           if (bk) bk.value = r.backend || 'mihomo';
-          window.OCApp.toast('已载入「' + (r.displayName || r.name || r.host) + '」，改完点保存');
+          window.OCApp.toast(t('settings.loadedRouter', r.displayName || r.name || r.host));
         });
       });
 
@@ -544,7 +807,7 @@
           const el = document.querySelector('#f-export-pass');
           const password = el ? el.value : '';
           ui.exportPassword = password;
-          if (password.length < 8) { window.OCApp.toast('密码至少 8 位', 3000); return; }
+          if (password.length < 8) { window.OCApp.toast(t('settings.passTooShort'), 3000); return; }
           if (ui.busy) return;
           ui.busy = true;
           doExport.disabled = true;
@@ -554,10 +817,10 @@
             ui.exportPassword = '';
             ui.exportOpen = false;
             // 路径要让用户看得见、找得着：toast 显示 6 秒，同时留在页面上
-            window.OCApp.toast('已导出到 ' + (ui.lastExportPath || '文件'), 6000);
+            window.OCApp.toast(t('settings.exportedTo', ui.lastExportPath || t('common.file')), 6000);
             redraw();
           } catch (e) {
-            window.OCApp.toast('导出失败: ' + e.message, 4000);
+            window.OCApp.toast(t('settings.exportFailed', e.message), 4000);
           } finally {
             ui.busy = false;
           }
@@ -573,8 +836,8 @@
           const password = passEl ? passEl.value : '';
           ui.importText = json;
           ui.importPassword = password;
-          if (!json) { window.OCApp.toast('请先粘贴导出的 JSON', 3000); return; }
-          if (!password) { window.OCApp.toast('请输入导出时用的密码', 3000); return; }
+          if (!json) { window.OCApp.toast(t('settings.pasteJsonFirst'), 3000); return; }
+          if (!password) { window.OCApp.toast(t('settings.enterPasswordFirst'), 3000); return; }
           if (ui.busy) return;
           ui.busy = true;
           doImport.disabled = true;
@@ -592,13 +855,18 @@
             await window.OCApp.refreshRouters();
             redraw();
             if (n > 0) {
-              window.OCApp.toast('导入了 ' + n + ' 台路由器' + (skipped ? '（跳过 ' + skipped + ' 条无效记录）' : ''), 3500);
+              // 有无「跳过」是两种不同句式（中文用括号补充、英文用括注），
+              // 不能靠字符串拼接，拆成两个 key。
+              window.OCApp.toast(
+                skipped ? t('settings.importedSkipped', n, skipped) : t('settings.imported', n),
+                3500
+              );
             } else {
-              window.OCApp.toast('文件里没有可导入的路由器', 3500);
+              window.OCApp.toast(t('settings.nothingToImport'), 3500);
             }
           } catch (e) {
             // 密码错误 / 格式不对都从这里冒出来，原生给的是中文原因
-            window.OCApp.toast('导入失败: ' + e.message, 5000);
+            window.OCApp.toast(t('settings.importFailed', e.message), 5000);
           } finally {
             ui.busy = false;
           }
@@ -611,11 +879,11 @@
           try {
             if (window.OCBridge && window.OCBridge.startMonitor) {
               window.OCBridge.startMonitor();
-              window.OCApp.toast('已开启常驻通知');
+              window.OCApp.toast(t('settings.notifStarted'));
             } else {
-              window.OCApp.toast('当前环境不支持');
+              window.OCApp.toast(t('settings.notifUnsupported'));
             }
-          } catch (e) { window.OCApp.toast('开启失败: ' + e.message); }
+          } catch (e) { window.OCApp.toast(t('settings.startFailed', e.message)); }
         });
       }
 
@@ -625,9 +893,9 @@
           try {
             if (window.OCBridge && window.OCBridge.stopMonitor) {
               window.OCBridge.stopMonitor();
-              window.OCApp.toast('已关闭');
+              window.OCApp.toast(t('settings.notifStopped'));
             }
-          } catch (e) { window.OCApp.toast('关闭失败: ' + e.message); }
+          } catch (e) { window.OCApp.toast(t('settings.stopFailed', e.message)); }
         });
       }
 
@@ -644,18 +912,18 @@
             ui.failoverRunning = !!(r && r.running);
             updateFailoverUi();
             if (!ui.failoverEnabled) {
-              window.OCApp.toast('已关闭自动切换');
+              window.OCApp.toast(t('settings.failoverOffToast'));
             } else if (ui.failoverRunning) {
-              window.OCApp.toast('已开启自动切换');
+              window.OCApp.toast(t('settings.failoverOnToast'));
             } else {
               // 服务没跑：偏好存下来了，但守卫不会启动。必须说清楚，
               // 否则用户以为开了、实际上节点挂了也没人管。
-              window.OCApp.toast('已保存，开启常驻通知后生效', 4000);
+              window.OCApp.toast(t('settings.failoverSavedNotif'), 4000);
             }
           } catch (e) {
             // 失败要回滚勾选，不然 UI 显示已开、实际没开
             failoverBox.checked = !want;
-            window.OCApp.toast('设置失败: ' + e.message, 3000);
+            window.OCApp.toast(t('settings.setFailed', e.message), 3000);
           } finally {
             updateFailoverUi();
           }
@@ -678,7 +946,7 @@
       const clear = document.querySelector('[data-act="clear"]');
       if (clear) {
         clear.addEventListener('click', () => {
-          if (!confirm('确定清除全部配置？')) return;
+          if (!confirm(t('settings.confirmClearAll'))) return;
           // 光清 localStorage 不够：Keystore 里那份还在，而配置注入是启动时从
           // Keystore 读的 —— 不把原生侧一起清掉，重载后配置会被原样注入回来，
           // 「清除」看起来就像没生效（路由器列表也还在，因为列表读的是原生）。
@@ -691,12 +959,37 @@
             console.log('[OC] clearConfig 失败: ' + e);
           }
           localStorage.removeItem(LS_KEY);
-          window.OCApp.toast('已清除');
+          window.OCApp.toast(t('common.cleared'));
           // clearConfig 是异步的（丢进线程池）。留足时间再重载，否则重载时
           // Keystore 可能还没清完，配置又会被注入回来
           setTimeout(() => location.reload(), 1000);
         });
       }
+
+      /* ---------- 折叠分组 ---------- */
+      // 只切 class / aria / inert，**不调 reload()** —— 整页重建会让过渡
+      // 没有起点，动画必然失效，用户还会看到页面闪一下（设计文档 §3.3）。
+      const heads = document.querySelectorAll('[data-act="toggle-group"]');
+      for (let i = 0; i < heads.length; i++) {
+        const head = heads[i];
+        head.addEventListener('click', function () {
+          toggleGroup(head.closest('section[data-group]'));
+        });
+      }
+
+      // 收起动画结束后再补 .no-inert（老 WebView 的 visibility 兜底）。
+      // 用 capture + 过滤属性名：grid-template-rows 的 transitionend 会冒泡到
+      // section 上，而里面的 input 也可能冒出自己的 transitionend。
+      document.querySelectorAll('section[data-group]').forEach(function (sec) {
+        sec.addEventListener('transitionend', function (ev) {
+          if (ev.target !== sec.querySelector('.group-body')) return;
+          if (ev.propertyName !== 'grid-template-rows') return;
+          if (sec.classList.contains('collapsed')) sec.classList.add('no-inert');
+        });
+      });
+
+      // 默认态按配置完整度推导；用户切换过的组以 ui.groupState 为准。
+      applyGroupStates();
     },
 
     destroy: function () {},
