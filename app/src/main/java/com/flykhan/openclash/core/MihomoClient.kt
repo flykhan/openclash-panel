@@ -39,6 +39,16 @@ class MihomoClient(
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
+    /**
+     * 路径段编码。
+     *
+     * 不能用 URLEncoder.encode —— 它把空格编成 `+`，那是 query string 的语义；
+     * 放在 path segment 里服务器会当成字面加号，mihomo 直接回 404。
+     * 节点名普遍带空格（"🇭🇰 香港S01"），所以每个都要换成 %20。
+     */
+    private fun encodeSegment(raw: String): String =
+        java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
     private fun buildRequest(
         path: String,
         method: String,
@@ -111,7 +121,7 @@ class MihomoClient(
     /** 切换策略组里的节点，成功返回 true */
     suspend fun switchNode(group: String, node: String): Boolean {
         return try {
-            val encoded = java.net.URLEncoder.encode(group, "UTF-8")
+            val encoded = encodeSegment(group)
             val (code, _) = execute(
                 "/proxies/$encoded",
                 "PUT",
@@ -126,7 +136,7 @@ class MihomoClient(
     /** 测单个节点延迟，返回毫秒；失败返回 null */
     suspend fun delay(node: String, timeoutMs: Int = 5000): Int? {
         return try {
-            val encoded = java.net.URLEncoder.encode(node, "UTF-8")
+            val encoded = encodeSegment(node)
             val path = "/proxies/$encoded/delay?url=" +
                 "http%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=$timeoutMs"
             val (code, text) = execute(path)

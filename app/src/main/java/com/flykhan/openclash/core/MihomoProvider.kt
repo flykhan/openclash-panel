@@ -61,7 +61,7 @@ class MihomoProvider(
 
     /** mihomo 从 v1.18 起支持 DELETE /connections/{id} */
     override suspend fun closeConnection(id: String): Boolean = runCatching {
-        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
         withContext(Dispatchers.IO) {
             val req = okhttp3.Request.Builder()
                 .url("$httpBase/connections/$encoded")
