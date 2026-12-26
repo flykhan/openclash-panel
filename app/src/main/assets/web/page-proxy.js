@@ -6,6 +6,7 @@
   let openGroup = null;
   let loading = false;
   let loaded = false;      // 本次页面生命周期内是否已尝试加载（防死循环）
+  let loadedSig = '';      // loaded 那次加载是为哪台路由器做的（host|port）；配置变了就说明缓存过期
 
   /* ---------- 延迟测试：常量与状态 ---------- */
   const TEST_URL = 'http://www.gstatic.com/generate_204';
@@ -303,15 +304,28 @@
 
   /* ---------- 数据加载与切换 ---------- */
 
+  // 当前配置的身份。只取 host|port：这一页缓存的是「哪台路由器的策略组」，
+  // 密钥换了不影响缓存有效性，地址换了就必须重拉。
+  // 没配置时返回空串 —— 和「还没试过」的初始值一致，bind() 里据此判断。
+  function cfgSig() {
+    const c = window.OCApp && window.OCApp.cfg;
+    if (!c || !c.host) return '';
+    const port = (c.port === undefined || c.port === null) ? '' : c.port;
+    return String(c.host) + '|' + String(port);
+  }
+
   async function load() {
     if (loading) return;
+    // 先记下「这次加载是为哪台路由器做的」，再判断有没有配置。
+    // 没配置时记的是 ''，等配置到了（host|port 变成非空）bind() 就能看出
+    // loadedSig 过期，重新拉一次 —— 这是「首帧没配置、配置后到」能自愈的关键。
+    loaded = true;
+    loadedSig = cfgSig();
     if (!window.OCApp.cfg) {   // 还没配置，别发请求（否则 reload→bind→load 死循环）
-      loaded = true;
       loading = false;
       return;
     }
     loading = true;
-    loaded = true;
     window.OCApp.reload();
     try {
       const data = await window.OCApp.api('/proxies');
@@ -483,7 +497,11 @@
         });
       });
 
-      if (!loaded && !loading) load();   // 只自动加载一次，失败也不能反复触发
+      // 自动加载。条件不是「没试过」，而是「没试过 或 试的是另一台路由器」：
+      // 配置可能在首帧之后才到（原生从 Keystore 注入，走 __ocInitConfig），
+      // 那时 cfg 从 null 变成有值，光看 loaded 会以为已经加载过，页面就永久停在
+      // 「还没配置路由器」。失败也不能反复触发，所以 loaded 照旧要置位。
+      if (!loading && (!loaded || loadedSig !== cfgSig())) load();
     },
 
     destroy: function () {
@@ -491,6 +509,7 @@
       proxies = [];
       openGroup = null;
       loaded = false;      // 下次进页面重新加载
+      loadedSig = '';
       delays = {};
       testing = {};
       testingGroups = {};
@@ -508,6 +527,7 @@
       testingGroups = {};
       testingAll = false;
       loaded = false;
+      loadedSig = '';
       return load();
     },
   };

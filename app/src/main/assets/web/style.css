@@ -8,7 +8,21 @@
   --card2: #1d1d28;
   --text: #e6e6f0;
   --muted: #8a8aa0;        /* 5.38:1 @ card，够 AA，不要调暗 */
-  --accent: #6366f1;       /* 只用于填充和描边。当文字色只有 4.06:1，不过 AA */
+
+  /* 强调色为什么是三层，而不是一个 --accent：
+     MainActivity.injectThemeColors() 写的是
+     document.documentElement.style.setProperty('--accent', …)，也就是**内联样式**，
+     优先级高于任何 [data-theme] 规则。主题要是直接覆盖 --accent，原生注入的颜色
+     永远赢 —— 切主题会变成「按钮跟着变了，描边和指示条没变」的半残状态。
+     所以：
+       --accent        原生注入点，Kotlin 一行不用改
+       --accent-native 中转层。原生日后若改注入这个名字，CSS 也自动接上
+       --accent-base   语义层真正引用的值。主题覆盖它就能盖过原生注入
+     下面所有规则一律用 --accent-base，不要直接用 --accent。 */
+  --accent: #6366f1;
+  --accent-native: var(--accent);
+  --accent-base: var(--accent-native);
+
   --green: #22c55e;
   --red: #ef4444;
   --amber: #fbbf24;        /* 警告/偏慢，10.87:1 @ card */
@@ -18,6 +32,7 @@
   --accent-text: #a5b4fc;    /* 文字 / 图标，9.11:1 @ card */
   --accent-text-2: #c7d2fe;  /* 已经铺了 accent 底的文字，9.82:1 */
   --accent-strong: #4f46e5;  /* 实心主按钮底，白字 6.29:1 */
+  --accent-press: #5b5ee8;   /* 按下时提亮一档，白字 4.99:1（原来的 #6366f1 只有 4.47） */
   --accent-light: #818cf8;   /* 渐变亮端 */
   --accent-soft: rgba(99,102,241,.15);   /* 选中行底 */
   --accent-soft-2: rgba(99,102,241,.20); /* 选中 tab 底 */
@@ -28,6 +43,13 @@
   --card-hi: rgba(255,255,255,.05);  /* 卡片顶边高光，补描边对比的不足 */
   --chrome: rgba(11,11,17,.94);      /* 顶栏和底栏共用，原来两个颜色不一样 */
   --scrim: rgba(5,5,10,.78);         /* 弹窗遮罩，原来 .62 太透 */
+
+  /* ── 浮层（新增）───────────────────────────────────────────────
+     这三项原来写死在规则里。做成变量是因为纯黑主题下它们会失效：
+     rgba(0,0,0,.72) 的阴影落在 #000 上等于不存在，弹窗会「贴」在背景上。 */
+  --shadow-pop: 0 24px 64px rgba(0,0,0,.72), 0 2px 8px rgba(0,0,0,.5);
+  --glow-accent: rgba(99,102,241,.55);   /* 引导高亮的晕 */
+  --toast-bg: rgba(0,0,0,.88);
 
   /* ── 间距刻度，4px 网格（新增）───────────────────────────────── */
   --space-1: 4px;
@@ -53,6 +75,79 @@
   --fs-xl: 18px;
   --fs-2xl: 20px;
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   主题 B：amoled（纯黑）
+   ──
+   跟 dark 的差别只有三件事：底/卡更黑、描边更暗、阴影换成亮边。
+   强调色沿用 dark，没有再提亮 —— 纯黑上 #6366f1 的描边对比度 3.71:1，
+   仍高于 WCAG 1.4.11 对「UI 组件边界」要求的 3:1；再提亮会让
+   .btn:active 的白字掉到 4.5 以下，是为一个小观感牺牲一条硬指标。
+   ──
+   对比度实测值见 docs/THEME.md 的表格（脚本算的，不是估的）。
+   ══════════════════════════════════════════════════════════════════ */
+[data-theme="amoled"] {
+  --bg: #000000;
+  --card: #0a0a0a;
+  --card2: #141414;
+
+  /* 纯黑背景下描边太亮会刺眼，整体降一档 */
+  --border: #1f1f1f;
+  --border-strong: #2b2b2b;
+  --card-hi: rgba(255,255,255,.045);
+
+  /* 黑色阴影在 #000 上完全不可见，弹窗改靠顶边一道亮线浮起来 */
+  --shadow-pop: inset 0 1px 0 rgba(255,255,255,.07), 0 24px 64px rgba(0,0,0,.85);
+  --glow-accent: rgba(129,140,248,.45);
+
+  /* .15 的 tint 在纯黑上几乎看不见，提到 .22 */
+  --accent-soft: rgba(99,102,241,.22);
+  --accent-soft-2: rgba(99,102,241,.30);
+
+  --chrome: rgba(0,0,0,.94);
+  --scrim: rgba(0,0,0,.82);
+  --toast-bg: rgba(20,20,20,.96);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   主题 C：soft（柔和 / 低对比）
+   ──
+   给「夜间长时间看」用：底色抬到 #101016（不再是近黑），文字降到 #d4d4e0，
+   卡片和背景的亮度差从 dark 的 1.09:1 收到 1.06:1，强调色去饱和。
+   ──
+   降级有底线：正文用 --text 不用 --muted，--text 在 --bg 上 12.9:1；
+   --muted 也保持 5.07:1（>= AA 的 4.5:1）。低对比不等于牺牲可读性。
+   ══════════════════════════════════════════════════════════════════ */
+[data-theme="soft"] {
+  --bg: #101016;
+  --card: #17171e;
+  --card2: #1e1e27;
+
+  --text: #d4d4e0;
+  --muted: #87879b;
+
+  /* 去饱和的靛紫。--accent-base 只用于描边/指示条，不承担白字 */
+  --accent-base: #8586d1;
+  --accent-text: #a9abdd;
+  --accent-text-2: #c6c7ea;
+  --accent-strong: #4b4d8c;   /* 实心按钮底，白字 7.0:1 */
+  --accent-press: #5f61a8;    /* 按下提亮一档，白字 4.7:1 */
+  --accent-light: #9b9dd8;
+  --accent-soft: rgba(133,134,209,.16);
+  --accent-soft-2: rgba(133,134,209,.22);
+
+  --border: #2a2a38;
+  --border-strong: #3a3a4c;
+  --card-hi: rgba(255,255,255,.04);
+
+  --shadow-pop: 0 20px 56px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.35);
+  --glow-accent: rgba(133,134,209,.45);
+
+  --chrome: rgba(18,18,24,.94);
+  --scrim: rgba(10,10,14,.72);
+  --toast-bg: rgba(22,22,30,.94);
+}
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0; padding: 0; background: var(--bg); color: var(--text);
@@ -63,6 +158,9 @@ body {
   /* 国产 ROM 的 WebView 会画到状态栏下面，这里手动留出安全距离 */
   padding-top: calc(30px + env(safe-area-inset-top));
   padding-bottom: calc(66px + env(safe-area-inset-bottom));
+  /* 中英文混排自动加空隙。Chrome 140+ 才支持，初始值是 no-autospace，
+     不显式写就等于关着。老 WebView 不认这个属性，直接忽略，属于安全降级。 */
+  text-autospace: normal;
 }
 
 header {
@@ -118,7 +216,7 @@ nav button {
 nav button.on { color: var(--accent-text); }
 nav button.on::before {
   content: ''; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
-  width: 22px; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent);
+  width: 22px; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent-base);
 }
 nav button .ic { font-size: 19px; line-height: 1; transition: transform .12s ease; }
 nav button:active .ic { transform: scale(.9); }
@@ -130,30 +228,154 @@ input, textarea {
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 input:focus, textarea:focus {
-  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none; border-color: var(--accent-base); box-shadow: 0 0 0 3px var(--accent-soft);
 }
 label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: var(--space-4) 0 6px; }
+/* ── 按钮：结构层 ────────────────────────────────────────────────
+   结构层只管尺寸 / 圆角 / 字体，颜色全交给下面的「风格层」（[data-btn-style] 各组）。
+   拆开的理由：4 套风格 × 3 个层级（默认 / 主 / 次），每层写完整声明就是 12 段
+   几乎相同的代码，改一个 padding 要动 12 处。
+   注意结构层**不写 border**：描边风格要加 1px 边框，写进基础规则会让 filled
+   风格（当前默认）每个按钮都矮 2px，等于顺手改了 dark 的观感。 */
 .btn {
-  width: 100%; background: var(--accent-strong); color: #fff; border: 0; border-radius: var(--radius-md);
+  width: 100%; background: var(--accent-strong); color: #fff;
+  border: 0; border-radius: var(--radius-md);
   padding: 13px; font-size: var(--fs-lg); font-weight: 600; margin-top: var(--space-4);
-  transition: background-color .15s ease, transform .08s ease, opacity .15s ease;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease,
+              box-shadow .15s ease, transform .08s ease, opacity .15s ease;
 }
-.btn:active { background: var(--accent); transform: scale(.985); }
+.btn:active { background: var(--accent-press); transform: scale(.985); }
+
+/* 次要按钮。全项目 36 处。filled 风格下它的样子跟加这套系统之前**完全一致**。 */
 .btn.ghost { background: var(--card2); color: var(--text); margin-top: var(--space-2); }
 /* ghost 按钮原来只有 opacity:.85，深色底上几乎看不出来，改成提亮一档 */
 .btn.ghost:active { background: var(--border); }
-.btn:disabled { opacity: .5; }
+
+/* 主按钮（filled 风格）：底色跟默认按钮一样，靠高光和投影「浮起来」分主次。
+   刻意不用更亮的底色 —— 更亮意味着白字对比度更低，而 6.29:1 本来就是
+   为了过 AA 才从 #6366f1 换成 #4f46e5 的。 */
+.btn.primary {
+  background: var(--accent-strong); color: #fff;
+  /* 顶边一道亮高光 + 一圈同色系亮边 + 一层投影，三层叠起来才是「主按钮」。
+     单靠 1px 亮边在 filled 风格下几乎看不出来（底色和亮边都是靛蓝，只差 2.11:1），
+     而提亮底色会让白字掉到 4.5 以下，所以只能靠高光和投影。 */
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22),
+              0 0 0 1px var(--accent-light),
+              0 10px 24px -12px var(--accent-base);
+}
+.btn.primary:active { background: var(--accent-press); }
+
 /* 主页主操作。page-proxy.js:391 写的是 class="btn ghost"，跟「刷新」完全同权重，
    结果主页最重要的动作一点强调都没有；历史页的「立即采样一次」却是实心 accent。
-   用属性选择器把它拉回主按钮，不动 JS。 */
+   用属性选择器把它拉回主按钮，不动 JS。
+   它同时是个「隐式主按钮」，所以下面四套风格里都要跟着当前风格的主按钮走。 */
 .btn.ghost[data-act="test-all"] { background: var(--accent-strong); color: #fff; }
-.btn.ghost[data-act="test-all"]:active { background: var(--accent); }
+.btn.ghost[data-act="test-all"]:active { background: var(--accent-press); }
+
+/* ── 风格 2/4：outlined（描边）─────────────────────────────────── */
+[data-btn-style="outlined"] .btn {
+  background: transparent; color: var(--accent-text);
+  border: 1px solid var(--accent-base);
+}
+[data-btn-style="outlined"] .btn:active {
+  background: var(--accent-soft); color: var(--accent-text-2);
+}
+/* 主按钮：同一圈描边，里面铺一层 tint + 一道内高光，比默认按钮「实」一档 */
+[data-btn-style="outlined"] .btn.primary,
+[data-btn-style="outlined"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft); color: var(--accent-text-2);
+  border-color: var(--accent-base);
+  box-shadow: inset 0 0 0 1px var(--accent-light);
+}
+[data-btn-style="outlined"] .btn.primary:active,
+[data-btn-style="outlined"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-soft-2);
+}
+/* 次要按钮：中性描边 + 次要文字，比默认按钮再弱一档 */
+[data-btn-style="outlined"] .btn.ghost {
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--border);
+}
+[data-btn-style="outlined"] .btn.ghost:active {
+  background: var(--card2); color: var(--text);
+}
+
+/* ── 风格 3/4：soft（柔和 / 染色）──────────────────────────────── */
+[data-btn-style="soft"] .btn {
+  background: var(--accent-soft); color: var(--accent-text-2); border: 0;
+}
+[data-btn-style="soft"] .btn:active { background: var(--accent-soft-2); }
+[data-btn-style="soft"] .btn.primary,
+[data-btn-style="soft"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft-2); color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-base);
+}
+/* 按下直接「填实」，是这四套风格里最明确的一次按压反馈 */
+[data-btn-style="soft"] .btn.primary:active,
+[data-btn-style="soft"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-strong); color: #fff;
+}
+[data-btn-style="soft"] .btn.ghost {
+  background: transparent; color: var(--text); border: 0;
+}
+[data-btn-style="soft"] .btn.ghost:active { background: var(--card2); }
+
+/* ── 风格 4/4：ghost（幽灵）────────────────────────────────────── */
+/* 常态只有文字，背景留给 hover / 按下。触屏上没有 hover，所以按下就是唯一反馈。 */
+[data-btn-style="ghost"] .btn {
+  background: transparent; color: var(--text); border: 0; box-shadow: none;
+}
+[data-btn-style="ghost"] .btn:active { background: var(--card2); }
+[data-btn-style="ghost"] .btn.primary,
+[data-btn-style="ghost"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft); color: var(--accent-text); box-shadow: none;
+}
+[data-btn-style="ghost"] .btn.primary:active,
+[data-btn-style="ghost"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-soft-2);
+}
+[data-btn-style="ghost"] .btn.ghost {
+  background: transparent; color: var(--muted); border: 0;
+}
+[data-btn-style="ghost"] .btn.ghost:active { background: var(--card2); color: var(--text); }
+
+/* hover 只给「真的有鼠标」的设备。
+   触屏 WebView 会把 :hover 粘在最后一个点过的元素上（点完一直亮着），
+   所以必须包在 hover:hover 里 —— 直接写 :hover 会让幽灵按钮点完就一直带底色。 */
+@media (hover: hover) {
+  [data-btn-style="filled"] .btn:hover { background: var(--accent-press); }
+  [data-btn-style="filled"] .btn.ghost:hover { background: var(--border); }
+  [data-btn-style="outlined"] .btn:hover { background: var(--accent-soft); }
+  [data-btn-style="outlined"] .btn.ghost:hover { background: var(--card2); color: var(--text); }
+  [data-btn-style="soft"] .btn:hover { background: var(--accent-soft-2); }
+  [data-btn-style="soft"] .btn.ghost:hover { background: var(--card2); }
+  [data-btn-style="ghost"] .btn:hover { background: var(--card2); }
+  [data-btn-style="ghost"] .btn.ghost:hover { background: var(--card2); color: var(--text); }
+}
+
+/* ── 禁用态 ──────────────────────────────────────────────────────
+   只用 opacity 不够：半透明在深色底上仍然「像能点」，而且文字对比度会跟着掉。
+   这里换成中性底 + 次要文字 + not-allowed 光标，三件事同时说「不可用」。
+   选择器里那几个重复项是为了压过上面各风格层的同权重规则（层叠顺序靠后）。 */
+.btn:disabled,
+.btn.primary:disabled,
+.btn.ghost:disabled,
+[data-btn-style] .btn:disabled {
+  background: var(--card2);
+  color: var(--muted);
+  border-color: var(--border);
+  box-shadow: none;
+  opacity: .7;
+  cursor: not-allowed;
+  transform: none;
+}
 .hint { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-3); line-height: 1.6; }
 .hint code { background: var(--card2); padding: 1px 5px; border-radius: var(--radius-xs); font-size: var(--fs-xs); }
 
 .toast {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
-  background: rgba(0,0,0,.88); padding: var(--space-3) var(--space-5);
+  background: var(--toast-bg); padding: var(--space-3) var(--space-5);
   border: 1px solid var(--border); border-radius: var(--radius-md);
   font-size: var(--fs-base); z-index: 100; pointer-events: none; opacity: 0; transition: opacity .2s;
   max-width: 80vw; text-align: center;
@@ -199,7 +421,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   height: 14px;
   font-size: 0;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: var(--accent-base);
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }
@@ -229,7 +451,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }
 .hist-range button.on {
-  border-color: var(--accent); background: var(--accent-soft-2); color: var(--accent-text-2);
+  border-color: var(--accent-base); background: var(--accent-soft-2); color: var(--accent-text-2);
 }
 
 .hist-cap { font-size: var(--fs-sm); color: var(--muted); margin-bottom: var(--space-2); }
@@ -256,7 +478,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 .hist-bar { height: 5px; border-radius: var(--radius-xs); background: var(--card2); overflow: hidden; }
 .hist-bar > i {
   display: block; height: 100%; border-radius: var(--radius-xs);
-  background: linear-gradient(90deg, var(--accent), var(--accent-light));
+  background: linear-gradient(90deg, var(--accent-base), var(--accent-light));
   transition: width .25s ease;
 }
 
@@ -267,7 +489,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 }
 .hist-days .bar {
   width: 100%; border-radius: var(--radius-xs) var(--radius-xs) 0 0;
-  background: linear-gradient(180deg, var(--accent-light), var(--accent));
+  background: linear-gradient(180deg, var(--accent-light), var(--accent-base));
 }
 .hist-days .lb {
   font-size: 10px; color: var(--muted); line-height: 1.2;
@@ -304,7 +526,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   margin-right: 5px;
   vertical-align: -1px;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: var(--accent-base);
   border-radius: 50%;
   animation: oc-spin .8s linear infinite;
 }
@@ -314,8 +536,8 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 
 /* ---------- 首次引导 ---------- */
 .oc-hl {
-  box-shadow: 0 0 0 3px var(--accent), 0 0 16px rgba(99,102,241,.55) !important;
-  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px var(--accent-base), 0 0 16px var(--glow-accent) !important;
+  border-color: var(--accent-base) !important;
   transition: box-shadow .2s ease;
 }
 #oc-onboard {
@@ -338,7 +560,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   border-radius: var(--radius-xl);
   /* 内边距比 .card 大一圈，让弹窗跟普通卡片分出层次 */
   padding: var(--space-5);
-  box-shadow: 0 24px 64px rgba(0,0,0,.72), 0 2px 8px rgba(0,0,0,.5);
+  box-shadow: var(--shadow-pop);
   animation: oc-fade-in .22s ease both;
 }
 .oc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
@@ -357,7 +579,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 .oc-step { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--space-3); }
 .oc-dots { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 .oc-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
-.oc-dots i.on { background: var(--accent); }
+.oc-dots i.on { background: var(--accent-base); }
 .oc-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
 .oc-actions .btn { margin-top: 0; flex: 1; }
 .oc-busy { display: flex; align-items: center; justify-content: center; gap: var(--space-2); padding: 18px 0; font-size: var(--fs-base); color: var(--muted); }
@@ -366,6 +588,31 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 .oc-err-sub { font-size: var(--fs-sm); color: var(--muted); margin-top: 6px; line-height: 1.7; }
 
 /* 用户明确表态「少动效」时，动画全部降级成瞬切，功能不受影响 */
+/* ---------- 分段选择器（设置页的「主题」「按钮风格」） ---------- */
+/* 不用 <select>：三四个选项用下拉要点两次，分段选择器一次到位，而且当前项
+   一直可见 —— 设置项和它的当前值应该待在同一屏（AOSP 设置设计指南）。
+   它故意不叫 .btn：按钮风格是用户可切的，而选择器本身必须永远清楚。 */
+.seg { display: flex; gap: var(--space-2); }
+.seg button {
+  flex: 1; min-width: 0;
+  padding: 10px 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card2);
+  color: var(--muted);
+  font-size: var(--fs-md);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease,
+              transform .08s ease;
+}
+.seg button.on {
+  border-color: var(--accent-base);
+  background: var(--accent-soft-2);
+  color: var(--accent-text-2);
+}
+.seg button:active { transform: scale(.98); }
+
 @media (prefers-reduced-motion: reduce) {
   .node.switching .sw,
   .node.switched .sw,
@@ -382,9 +629,11 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
   nav button .ic,
   input,
   textarea,
-  .hist-range button { transition: none !important; }
+  .hist-range button,
+  .seg button { transition: none !important; }
   .btn:active,
   .btn.ghost:active,
+  .seg button:active,
   nav button:active .ic { transform: none !important; }
   .sw-spin { animation-duration: 2.5s; }
 }

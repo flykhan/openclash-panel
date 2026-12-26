@@ -10,6 +10,12 @@
   const PH_SSH_PASS = '路由器 root 密码';
   const PH_SAVED = '已保存，留空表示不修改';
 
+  // i18n 取词。第一步只用于语言卡片自己的标题，本页其余文案还是硬编码中文
+  // （第二步由另一个 agent 批量翻）。
+  function t(key) {
+    return window.OCApp && typeof window.OCApp.t === 'function' ? window.OCApp.t(key) : key;
+  }
+
   // 导入 / 导出表单的界面状态。
   // 放模块作用域而不是只放 DOM：window.OCApp.reload() 会整页重建 <main>，
   // 表单开关和用户已经敲进去的内容必须能跨渲染保留（否则一切换就白填）。
@@ -28,6 +34,22 @@
     failoverRunning: false,
     failoverFavorites: -1,
   };
+
+  /**
+   * 正在编辑的那台路由器的 id；null 表示不在编辑状态。
+   *
+   * 为什么需要它：edit-router 只是把某台路由器的参数填进表单，表单本身不携带
+   * 「这份表单属于谁」。以前保存时用 activeRouter() 取目标，于是
+   * 「编辑非激活的那台 → 保存」改的其实是激活的那台 —— 用户改的是「公司」，
+   * 被改的却是「家里」，而「公司」一个字都没变。
+   *
+   * 为什么放模块作用域：edit-router 只填 DOM、不触发重绘，状态没法从 DOM 里
+   * 推回来，必须有一处地方记着。
+   *
+   * 和 bind() 里的 creatingNew 互斥：新建时 editingId 必须是 null，
+   * 否则保存会拿着 editingId 去找一台用户根本没在编辑的路由器。
+   */
+  let editingId = null;
 
   // 开关下面的说明文字。分情况说清楚「为什么现在还不能自动切」，
   // 而不是只给一个开关让用户自己猜。
@@ -58,6 +80,13 @@
 
   window.PageSettings = {
     render: function () {
+      // 表单被整页重建了 → 正在编辑的那台随之失效。
+      //
+      // 为什么在这里清、不在 bind() 里清：bind() 还会被下拉刷新单独重跑
+      // （app.js 的 refresh 兜底只调 bind，不重建 DOM），那时表单里仍然
+      // 是用户正在编辑的内容，清掉会让保存静默退回「激活的那台」——
+      // 也就是这个 bug 本身。
+      editingId = null;
       const c = window.OCApp.cfg || {};
       // 内存里的 cfg 有没有密钥，决定输入框显示「已保存」还是原始提示。
       // 密钥本身不写进 value —— 回填等于把明文铺在 DOM 上，以及被下一次
@@ -126,6 +155,47 @@
         </div>
       `;
 
+      // 语言卡片。放在「帮助」前面：都是「App 本身的行为」而不是「路由器配置」。
+      const curLang = window.OCApp.currentLang ? window.OCApp.currentLang() : 'zh-CN';
+      const langCard = `
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:8px">${t('settings.language')}</div>
+          <select id="f-lang" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:15px">
+            <option value="zh-CN"${curLang === 'zh-CN' ? ' selected' : ''}>简体中文</option>
+            <option value="en"${curLang === 'en' ? ' selected' : ''}>English</option>
+          </select>
+        </div>
+      `;
+
+      // 外观卡片（主题 + 按钮风格）。
+      //
+      // 文案硬编码中文、没走 t()：i18n 的 key 表在 i18n.js 里，那个文件本轮明确
+      // 不在改动范围内。等批量翻译那步做完，把这几个字符串换成 t('settings.appearance')
+      // 之类即可，结构不用动。
+      //
+      // 用分段选择器而不是 <select>：三四个选项用下拉要点两次，分段选择器一次到位，
+      // 而且当前项一直可见 —— 设置项和它的当前值应该待在同一屏（AOSP 设置指南）。
+      const curTheme = window.OCApp.theme ? window.OCApp.theme() : 'dark';
+      const curBtnStyle = window.OCApp.btnStyle ? window.OCApp.btnStyle() : 'filled';
+      const THEME_OPTS = [['dark', '深色'], ['amoled', '纯黑'], ['soft', '柔和']];
+      const BTN_OPTS = [['filled', '填充'], ['outlined', '描边'], ['soft', '柔和'], ['ghost', '幽灵']];
+      function segRow(attr, opts, cur) {
+        return '<div class="seg">' + opts.map(function (o) {
+          return '<button type="button" ' + attr + '="' + o[0] + '"' +
+            (o[0] === cur ? ' class="on"' : '') + '>' + o[1] + '</button>';
+        }).join('') + '</div>';
+      }
+      const appearanceCard = `
+        <div class="card">
+          <div style="font-weight:600;margin-bottom:4px">外观</div>
+          <div class="hint" style="margin-top:0">换主题和按钮风格立刻生效，退出 App 后保持。</div>
+          <label>主题</label>
+          ${segRow('data-theme-opt', THEME_OPTS, curTheme)}
+          <label>按钮风格</label>
+          ${segRow('data-btn-style-opt', BTN_OPTS, curBtnStyle)}
+        </div>
+      `;
+
       return `
         <div class="card">
           <div style="font-weight:600;margin-bottom:8px">路由器</div>
@@ -136,6 +206,10 @@
         ${backupCard}
 
         ${failoverCard}
+
+        ${langCard}
+
+        ${appearanceCard}
 
         <div class="card">
           <div style="font-weight:600;margin-bottom:8px">帮助</div>
@@ -202,36 +276,70 @@
           const sshPort = document.querySelector('#f-sshport').value.trim() || '22';
           const sshPassword = document.querySelector('#f-sshpass').value;
           if (!host) { window.OCApp.toast('请填写路由器地址'); return; }
-          // 合并而不是整体替换，避免把没填的字段冲掉
-          const next = Object.assign({}, window.OCApp.cfg || {}, {
-            host: host, port: port,
-            sshUser: sshUser, sshPort: sshPort,
-          });
-          // 密钥留空表示不修改。密钥输入框已经不回填明文了（见 render），
-          // 所以「没敲字」只能理解成「别动它」。
-          // secret 以前是无条件覆盖的，留空会把已保存的密钥清成空串 —— 改了。
-          if (secret !== '') next.secret = secret;
-          if (sshPassword !== '') next.sshPassword = sshPassword;
-          // 新建路由器不能继承当前激活路由器的密钥，否则会悄悄把老密码带过去
-          if (creatingNew) {
-            if (secret === '') next.secret = '';
-            if (sshPassword === '') next.sshPassword = '';
+          // 定「这次保存改的是哪台」，而且要在写任何数据之前定下来。
+          // 编辑某台路由器 → 目标是它；否则（新建 / 直接改表单）→ 激活的那台。
+          let target = null;
+          if (editingId) {
+            target = (window.OCApp.routers() || []).find(function (r) { return r.id === editingId; }) || null;
+            if (!target) {
+              // 正在编辑的那台不见了（比如刚被删掉）。这里绝不能退回
+              // activeRouter() —— 那等于把表单里的内容写进另一台路由器，
+              // 正是这个 bug 要修的行为。宁可让用户重来一次。
+              window.OCApp.toast('正在编辑的路由器已不存在，请重新选择', 4000);
+              editingId = null;
+              return;
+            }
+          } else {
+            target = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
           }
-          window.OCApp.saveCfg(next);
-          // 存到当前激活的路由器（Keystore 加密）；没有路由器就新建一台
+
+          // 密钥留空 = 不修改。这两个 key 直接不带给原生，让原生沿用**这台**
+          // 已经存着的值（原生侧同语义，见 MainActivity 的 saveProfile 分支）。
+          //
+          // 以前这里是兜底成 cfg.secret —— 那是**激活的那台**的密钥。改之前保存
+          // 永远打向激活的那台，所以碰巧是对的；现在能编辑别的路由器了，照原样
+          // 兜底就会把人家的密钥写进来。而且 cfg 只是启动时注入的快照，切换
+          // 路由器之后它本身就是过期的。
+          const keepSecret = secret === '';
+          const keepSshPassword = sshPassword === '';
+
+          // cfg 是「App 当前连的那台」的镜像。只有存的就是它时才同步 ——
+          // 编辑非激活的那台如果也同步，代理页就会拿着这台的地址 + 那台的密钥，
+          // 直到重启才恢复。
+          const activeNow = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+          const mirrorsActive = creatingNew || !target || !activeNow || target.id === activeNow.id;
+          if (mirrorsActive) {
+            // 合并而不是整体替换，避免把没填的字段冲掉
+            const next = Object.assign({}, window.OCApp.cfg || {}, {
+              host: host, port: port,
+              sshUser: sshUser, sshPort: sshPort,
+            });
+            if (!keepSecret) next.secret = secret;
+            if (!keepSshPassword) next.sshPassword = sshPassword;
+            // 新建路由器不能继承当前激活路由器的密钥，否则会悄悄把老密码带过去
+            if (creatingNew) {
+              if (keepSecret) next.secret = '';
+              if (keepSshPassword) next.sshPassword = '';
+            }
+            window.OCApp.saveCfg(next);
+          }
+          // 存到正在编辑的那台（Keystore 加密）；没在编辑就存激活的那台；
+          // 连激活的都没有就新建一台
           try {
-            const active = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
             const nameInput = document.querySelector('#f-name');
             const typedName = nameInput ? nameInput.value.trim() : '';
             const backendInput = document.querySelector('#f-backend');
             const backend = backendInput ? backendInput.value : 'mihomo';
-            const profile = Object.assign({}, active || {}, {
-              name: typedName || (active && active.name) || '默认',
+            const profile = Object.assign({}, target || {}, {
+              name: typedName || (target && target.name) || '默认',
               backend: backend,
-              host: next.host, port: next.port, apiSecret: next.secret,
-              sshUser: next.sshUser, sshPort: next.sshPort, sshPassword: next.sshPassword
+              host: host, port: port,
+              sshUser: sshUser, sshPort: sshPort
             });
-            // 新建状态下不继承当前激活路由器的 id
+            // 留空就不带这两个 key：原生会沿用这台已存的值，而不是清成空串
+            if (!keepSecret) profile.apiSecret = secret;
+            if (!keepSshPassword) profile.sshPassword = sshPassword;
+            // 新建状态下不继承目标路由器的 id
             if (creatingNew) { delete profile.id; }
             if (!profile.host) {
               window.OCApp.toast('请填写路由器地址');
@@ -243,6 +351,9 @@
             window.OCApp.toast('保存失败: ' + e.message, 3000);
             return;
           }
+          // 这次编辑已经落盘，编辑态收尾。失败时（上面 catch 已 return）
+          // 故意不清：重试还要打向同一台。
+          editingId = null;
           window.OCApp.toast('已保存');
           window.OCApp.setView('proxy');
         });
@@ -275,6 +386,40 @@
         });
       }
 
+      /* ---------- 语言切换 ---------- */
+      // setLang 会写 localStorage 并派发 oc:langchange，app.js 监听后整页重绘 ——
+      // 界面立刻换语言，不用重启 App。
+      const langSel = document.querySelector('#f-lang');
+      if (langSel) {
+        langSel.addEventListener('change', () => {
+          const next = langSel.value;
+          window.OCApp.setLang(next);
+          // 兜底重绘：万一没有监听者（比如 i18n.js 没加载），界面也立刻跟上。
+          // 有监听者时会多一次同步重绘，无副作用。
+          if (window.OCApp.reload) window.OCApp.reload();
+        });
+      }
+
+      /* ---------- 外观：主题 / 按钮风格 ---------- */
+      // 只改 <html> 的 attribute + localStorage，**不重绘**：颜色全是 CSS 变量，
+      // 改完立刻生效；重绘反而会清掉用户在路由器表单里敲了一半的内容。
+      // 选中态手动切 class —— 没有重绘，DOM 还是这一份。
+      function bindSeg(attr, setter) {
+        const nodes = document.querySelectorAll('[' + attr + ']');
+        for (let i = 0; i < nodes.length; i++) {
+          const btn = nodes[i];
+          btn.addEventListener('click', () => {
+            const v = btn.getAttribute(attr);
+            if (typeof setter === 'function') setter(v);
+            for (let j = 0; j < nodes.length; j++) {
+              nodes[j].classList.toggle('on', nodes[j] === btn);
+            }
+          });
+        }
+      }
+      bindSeg('data-theme-opt', window.OCApp.setTheme);
+      bindSeg('data-btn-style-opt', window.OCApp.setBtnStyle);
+
       // 路由器管理
       // 「添加路由器」只进入新建状态，填完点保存才落盘。
       // 以前这里会立刻创建一条空记录，误点就留下垃圾数据（地址为空的路由器删都删不掉）。
@@ -283,6 +428,8 @@
       if (addRouter) {
         addRouter.addEventListener('click', () => {
           creatingNew = true;
+          // 新建和编辑互斥：不清掉的话保存会既删 id 又去找 editingId 那台
+          editingId = null;
           const set = (id, v) => { const el = document.querySelector(id); if (el) el.value = v; };
           const setPh = (id, v) => { const el = document.querySelector(id); if (el) el.placeholder = v; };
           set('#f-name', '');
@@ -336,6 +483,8 @@
           const id = el.getAttribute('data-id');
           const r = (window.OCApp.routers() || []).find(function (x) { return x.id === id; });
           if (!r) return;
+          // 记住「这份表单属于哪台」，保存时照着它落盘，不猜激活的那台
+          editingId = id;
           const h = document.querySelector('#f-host'); if (h) h.value = r.host || '';
           const pt = document.querySelector('#f-port'); if (pt) pt.value = r.port || '9090';
           // 密钥不回填明文。原生只回 hasSecret / hasSshPassword（见 MainActivity.profileToJson），

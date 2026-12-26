@@ -43,6 +43,9 @@ class MainActivity : AppCompatActivity() {
     /** 导入文件的大小上限：正常导出文件只有几 KB，超过这个数当它不是配置 */
     private val MAX_IMPORT_BYTES = 2L * 1024 * 1024
 
+    /** 允许通过 `--es view` 强制的页面，和 web/app.js 的 PAGES 对齐 */
+    private val VIEW_KEYS = setOf("proxy", "sub", "net", "history", "settings")
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,22 +92,8 @@ class MainActivity : AppCompatActivity() {
                     // 配置」从来没真正生效过。onPageFinished 时 app.js 已经跑完，这次
                     // 才真的到得了前端。JS 侧按 host|port 去重，重复调用无害。
                     loadSecureConfig()
-                    // 调试注入只执行一次：执行完立刻清掉 extra，
-                    // 否则页面 reload 后会再次触发 onPageFinished，造成死循环
-                    val rawJs = intent?.getStringExtra("js")
-                    val b64 = intent?.getStringExtra("js_b64")
-                    if (rawJs != null || b64 != null) {
-                        intent?.removeExtra("js")
-                        intent?.removeExtra("js_b64")
-                        val js = rawJs ?: try {
-                            String(android.util.Base64.decode(b64!!, android.util.Base64.NO_WRAP), Charsets.UTF_8)
-                        } catch (e: Exception) {
-                            null
-                        }
-                        if (js != null) {
-                            view.post { view.evaluateJavascript(js, null) }
-                        }
-                    }
+                    // 调试注入。抽成 [handleDebugIntent] 是因为 onNewIntent 也要用同一份逻辑
+                    handleDebugIntent(intent)
                 }
             }
             dbg("onCreate view=" + intent?.getStringExtra("view"))
@@ -121,6 +110,33 @@ class MainActivity : AppCompatActivity() {
         loadSecureConfig()
 
         setContentView(webView)
+    }
+
+    /**
+     * Activity 已经存在时新 Intent 会走到这里，而不是重新走 [onCreate]。
+     *
+     * 为什么必须有：调试注入（`--es js` / `--es js_b64` / `--es view`）原来只在
+     * [onPageFinished] 里读一次 Intent。一旦 `am start` 被投递到已存在的实例，
+     * 就没有代码去读这些 extra —— 命令正常退出、日志里也没有异常，看起来就像
+     * 「脚本写错了」或「页面不响应」，实测排查时极易误判成假故障。
+     *
+     * 注意这里页面早就加载完了（[onPageFinished] 已经跑过），所以直接
+     * evaluateJavascript 即可，不需要再等一次页面加载。
+     */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        // 让 getIntent() 拿到最新这份：handleDebugIntent 会从里面摘掉用过的 extra
+        setIntent(intent)
+
+        // 调试用的初始页面：Activity 复用时也得能切页（等价于 onCreate 里拼 ?view=）
+        val forcedView = intent.getStringExtra("view")
+        if (!forcedView.isNullOrEmpty() && VIEW_KEYS.contains(forcedView)) {
+            webView.post {
+                webView.evaluateJavascript("window.__ocNav && window.__ocNav('$forcedView')", null)
+            }
+        }
+
+        handleDebugIntent(intent)
     }
 
     /**
@@ -168,6 +184,37 @@ class MainActivity : AppCompatActivity() {
 
     /** ARGB int -> #rrggbb（丢掉 alpha，CSS 变量用不到） */
     private fun cssHex(argb: Int): String = String.format("%06x", argb and 0xFFFFFF)
+
+    /**
+     * 执行 adb 注入的调试 JS：`am start ... --es js "..."` / `--es js_b64 "<base64>"`。
+     *
+     * 两个调用点：
+     *  - [onPageFinished]：页面刚加载完。onCreate 里那次 evaluateJavascript 经常
+     *    赶在 app.js 定义 `window.__ocInitConfig` 之前执行，脚本打在还没就绪的
+     *    文档（about:blank）上会被直接丢弃，所以调试注入也必须等这一拍。
+     *  - [onNewIntent]：Activity 已存在时 `am start` 不会重新走 onCreate，
+     *    页面早就加载完了，这里直接执行。
+     *
+     * 执行完立刻把 extra 摘掉：否则页面下次 reload 触发 onPageFinished 时会再执行
+     * 一遍（一次性调试脚本重复执行很难排查）。摘的是当前 Intent，所以
+     * [onNewIntent] 里必须先 `setIntent(intent)`。
+     */
+    private fun handleDebugIntent(intent: android.content.Intent?) {
+        if (intent == null) return
+        val rawJs = intent.getStringExtra("js")
+        val b64 = intent.getStringExtra("js_b64")
+        if (rawJs == null && b64 == null) return
+        intent.removeExtra("js")
+        intent.removeExtra("js_b64")
+        val js = rawJs ?: try {
+            String(android.util.Base64.decode(b64!!, android.util.Base64.NO_WRAP), Charsets.UTF_8)
+        } catch (e: Exception) {
+            dbg("js_b64 解码失败: " + e)
+            null
+        }
+        if (js == null) return
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
 
     private fun loadSecureConfig() {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -414,14 +461,31 @@ class MainActivity : AppCompatActivity() {
             }
             "saveProfile" -> {
                 val o = req.optJSONObject("profile") ?: JSONObject()
+                val id = o.optString("id")
+                // 密钥「留空 = 不修改」：前端在没敲字时**不会带** apiSecret / sshPassword
+                // 这两个 key（见 page-settings.js）。这里必须回落到这台路由器已经存着的
+                // 值 —— 否则保存一次就把密钥清成空串，或者（更早的版本里）把**另一台**
+                // 路由器的密钥写进来。
+                // 注意不能用 optString 的默认值兜：那会让「不带 key」和「显式传空串」
+                // 变成同一件事，而后者是调用方明确要清空。
+                val existing = if (id.isBlank()) {
+                    null
+                } else {
+                    AppConfigStore.listProfiles(this).firstOrNull { it.id == id }
+                }
+                // has() 对「键存在但值是 JSON null」也返回 true，而 optString 会把
+                // JSON null 读成字符串 "null" —— 那会被当成密钥存进去。
+                // 所以这里要 has() && !isNull() 才算「调用方真的给了一个值」。
+                val hasSecret = o.has("apiSecret") && !o.isNull("apiSecret")
+                val hasSshPassword = o.has("sshPassword") && !o.isNull("sshPassword")
                 val p = SecureStore.RouterProfile(
-                    id = o.optString("id"),
+                    id = id,
                     name = o.optString("name"),
                     host = o.optString("host"),
                     port = o.optString("port", "9090"),
-                    apiSecret = o.optString("apiSecret"),
+                    apiSecret = if (hasSecret) o.optString("apiSecret") else existing?.apiSecret.orEmpty(),
                     sshUser = o.optString("sshUser", "root"),
-                    sshPassword = o.optString("sshPassword"),
+                    sshPassword = if (hasSshPassword) o.optString("sshPassword") else existing?.sshPassword.orEmpty(),
                     sshPort = o.optString("sshPort", "22"),
                     backend = o.optString("backend", "mihomo"),
                     favorites = o.optJSONArray("favorites")?.let { a ->

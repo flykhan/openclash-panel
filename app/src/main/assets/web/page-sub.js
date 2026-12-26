@@ -1270,10 +1270,16 @@
       });
     });
 
-    // 首次进入自动拉取
-    if (!state.autoLoadDone) {
+    // 首次进入自动拉取。
+    //
+    // autoLoadDone 只在**真的发起过加载**时才置位。以前是先无条件置位、再判断
+    // hasSsh()，于是「首帧 cfg 还没到」（原生从 Keystore 注入配置，走
+    // __ocInitConfig）时这一页会永久锁死：配置到了、页面也重绘了，但仍然不会
+    // 自动拉一次，只能干看着「还没配置路由器」。
+    // 现在没配置时每次 bind() 都重新判断一次（很便宜），配置一到就自动拉。
+    if (!state.autoLoadDone && hasSsh()) {
       state.autoLoadDone = true;
-      if (hasSsh()) loadAll();
+      loadAll();
     }
   }
 

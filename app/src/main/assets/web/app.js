@@ -35,6 +35,56 @@
     persistCfg(c);
   }
 
+  /* ---------- 主题 / 按钮风格 ---------- */
+  // 首帧应用**不在这里**：index.html <head> 里有一段内联脚本，在 CSS 之前就把
+  // data-theme / data-btn-style 写到了 <html> 上。app.js 在 <body> 末尾，那时 CSS
+  // 早已应用，在这里第一次设置会先按默认主题画一帧再变（闪烁）。
+  // 这里只做三件事：读一次做兜底、对外提供 getter / setter、把选择持久化。
+  const LS_THEME = 'oc_theme';
+  const LS_BTN = 'oc_btn_style';
+  const THEMES = ['dark', 'amoled', 'soft'];
+  const BTN_STYLES = ['filled', 'outlined', 'soft', 'ghost'];
+
+  // 白名单校验：localStorage 是可写的，脏值不能直接进 attribute（会让 CSS 全落空）
+  function readPref(key, allowed, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      if (allowed.indexOf(v) !== -1) return v;
+    } catch (e) { /* 隐私模式 / DOM storage 被关：用兜底值 */ }
+    return fallback;
+  }
+
+  // 当前值以 DOM 为准（内联脚本已经写过），localStorage 只是来源
+  function currentTheme() {
+    const v = document.documentElement.getAttribute('data-theme');
+    return THEMES.indexOf(v) !== -1 ? v : 'dark';
+  }
+  function currentBtnStyle() {
+    const v = document.documentElement.getAttribute('data-btn-style');
+    return BTN_STYLES.indexOf(v) !== -1 ? v : 'filled';
+  }
+
+  // 换主题**不重绘**：颜色全是 CSS 变量，改 attribute 就够。重绘反而会清掉用户
+  // 正在填的表单（和 reload() 的既有行为一样），而且页面上还有几十处 JS 内联
+  // 硬编码颜色，重绘也救不回来 —— 那是另一件事（见 docs/THEME.md 的「已知边界」）。
+  function applyTheme(t) {
+    const v = THEMES.indexOf(t) !== -1 ? t : 'dark';
+    document.documentElement.setAttribute('data-theme', v);
+    try { localStorage.setItem(LS_THEME, v); } catch (e) { /* 写失败不影响本次生效 */ }
+    return v;
+  }
+  function applyBtnStyle(b) {
+    const v = BTN_STYLES.indexOf(b) !== -1 ? b : 'filled';
+    document.documentElement.setAttribute('data-btn-style', v);
+    try { localStorage.setItem(LS_BTN, v); } catch (e) { /* 同上 */ }
+    return v;
+  }
+
+  // 启动兜底：正常路径下内联脚本已经设好，这里保证「属性一定存在」
+  // （内联脚本被 CSP 拦掉、或用户清了 localStorage 时，CSS 也不会落到未定义状态）
+  applyTheme(readPref(LS_THEME, THEMES, currentTheme()));
+  applyBtnStyle(readPref(LS_BTN, BTN_STYLES, currentBtnStyle()));
+
   let cfg = loadCfg();
   let view = cfg ? 'proxy' : 'settings';
   // 调试/深链：支持 index.html?view=proxy 指定初始页面
@@ -647,19 +697,51 @@
   // evaluateJavascript 送进来。这里做两件事：
   //  1. 内存里换成完整配置（含密钥）—— 本次会话的 SSH / WebSocket / fetch 降级都靠它
   //  2. localStorage 只落非敏感字段（persistCfg），密钥不落盘
-  // 刻意不在这里 location.reload()：原生只在 onCreate 里注入一次，reload 之后
-  // 内存里的密钥就没了，而且不会再注入第二次。改成原地改 cfg + 重渲染。
-  let initSig = '';
+  //
+  // 刻意不在这里 location.reload()，三个理由：
+  //  1. reload 会把 WebView 退回空白再加载，白屏一闪，用户正在填的表单、
+  //     正在展开的策略组、正在测的延迟全没了；
+  //  2. 密钥只存在内存里（不落 localStorage），reload 之后内存清空，页面上
+  //     必然先出现一帧「未配置」—— 也就是这个 bug 本身；
+  //  3. reload 会再触发一次 onPageFinished，而注入就挂在那儿，形成
+  //     「注入 -> reload -> 注入」的耦合，只要有哪天条件变了就是死循环。
+  // 原地改 cfg + 重绘没有这些副作用，代价是各页面必须能自己从
+  // 「首帧没配置」的状态里恢复 —— page-proxy / page-sub 已按这个前提改过。
+  const CFG_FIELDS = ['host', 'port', 'secret', 'sshUser', 'sshPort', 'sshPassword'];
+
+  // 注入的配置和内存里这份是不是完全一样。
+  // 比「记住上次注入的 host|port」更准：onCreate 和 onPageFinished 会各注入一次、
+  // 页面每次 reload 也会再注入一次，这些重复注入都不该变成一次重绘；
+  // 而只要有一个字段真的变了（比如换了密钥），就必须生效。
+  function sameCfg(a, b) {
+    if (!a || !b) return false;
+    return CFG_FIELDS.every(function (k) {
+      const x = (a[k] === undefined || a[k] === null) ? '' : String(a[k]);
+      const y = (b[k] === undefined || b[k] === null) ? '' : String(b[k]);
+      return x === y;
+    });
+  }
+
   window.__ocInitConfig = function (full) {
     if (!full || !full.host) return;
-    // 同一台路由器重复注入时直接跳过，避免把用户正在操作的页面重渲染一遍
-    const sig = String(full.host) + '|' + String(full.port);
-    if (sig === initSig) return;
-    initSig = sig;
+    // 一模一样就什么都不做（重复注入很常见，见 sameCfg 的注释）
+    if (sameCfg(cfg, full)) return;
     cfg = Object.assign({}, cfg || {}, full);
     persistCfg(full);
-    // 页面可能已经按「没有密钥」渲染过一轮（比如代理页拉数据失败），重渲染让它重试
+
+    // 关键：首帧是按 cfg=null 渲染的（代理页「还没配置路由器」、顶栏红点「未配置」），
+    // 配置到了必须重绘，否则页面永久停在那个状态。
     render();
+
+    // 顺带重拉一次路由器列表。首次启动时 app.js 末尾的 refreshRouters() 可能跑在
+    // 原生 migrateLegacy()（旧版单配置 -> profile）前面，那时拿到的是空列表，
+    // 之后没有任何东西会再拉 —— 设置页就「明明有配置、列表却是空的」。
+    // 只在列表真的变了时再绘一次：net 页每次 render 都会重新拉一遍数据。
+    const idsBefore = routers.map(function (r) { return r && r.id; }).join(',');
+    refreshRouters().then(function () {
+      const idsAfter = routers.map(function (r) { return r && r.id; }).join(',');
+      if (idsAfter !== idsBefore) render();
+    });
   };
 
   /* ---------- 对外接口 ---------- */
@@ -670,6 +752,11 @@
     t: function () { return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0]; },
     setLang: function (l) { if (window.OCI18n) window.OCI18n.setLang(l); },
     currentLang: function () { return window.OCI18n ? window.OCI18n.currentLang() : 'zh-CN'; },
+    // 主题 / 按钮风格：设置页的外观卡片用它们读写（见 page-settings.js）
+    theme: currentTheme,
+    btnStyle: currentBtnStyle,
+    setTheme: applyTheme,
+    setBtnStyle: applyBtnStyle,
     api: api,
     ws: ws,
     ssh: ssh,
