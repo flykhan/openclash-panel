@@ -281,7 +281,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handle(req: JSONObject): JSONObject {
-        val id = req.optString("id")
+        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
+        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
         return when (req.optString("cmd")) {
             "ssh" -> {
                 val r = SshRunner.exec(
@@ -305,7 +306,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 多路由器 + 收藏的桥接处理 */
     private suspend fun handleBridgeCall(req: JSONObject): JSONObject {
-        val id = req.optString("id")
+        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
+        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
         val cmd = req.optString("cmd")
         fun ok(extra: JSONObject = JSONObject()) =
             JSONObject().put("id", id).put("ok", true).also { base ->
@@ -432,7 +434,11 @@ class MainActivity : AppCompatActivity() {
                 val p = AppConfigStore.providerForActive(this)
                 if (p == null) unavailable()
                 else {
-                    val cs = p.connections()
+                    // 优先走 snapshot：一次请求同时拿到连接列表和累计总量，
+                    // 否则状态页的「本机累计上传/下载」会是 0
+                    val snap = (p as? com.flykhan.openclash.core.ConnectionSnapshotProvider)
+                        ?.connectionSnapshot()
+                    val cs = snap?.connections ?: p.connections()
                     p.close()
                     val arr = org.json.JSONArray()
                     cs.forEach {
@@ -445,7 +451,9 @@ class MainActivity : AppCompatActivity() {
                             .put("upload", it.upload).put("download", it.download)
                             .put("start", it.start))
                     }
-                    ok(JSONObject().put("connections", arr))
+                    ok(JSONObject().put("connections", arr)
+                        .put("downloadTotal", snap?.downloadTotal ?: 0L)
+                        .put("uploadTotal", snap?.uploadTotal ?: 0L))
                 }
             }
             "providerRules" -> {

@@ -131,6 +131,10 @@
     if (p === '/connections' && method === 'DELETE') {
       return { cmd: 'providerCloseAll', payload: {} };
     }
+    // 单条断开：原生 providerCloseOne 已实现（mihomo v1.18+ DELETE /connections/{id}）
+    if (seg[0] === 'connections' && seg.length === 2 && method === 'DELETE') {
+      return { cmd: 'providerCloseOne', payload: { id: seg[1] } };
+    }
     if (p === '/rules' && method === 'GET') {
       return { cmd: 'providerRules', payload: {} };
     }
@@ -175,7 +179,7 @@
       return { available: !!r.available, backend: r.backend || '', capabilities: r.capabilities || {} };
     }
     // switched / closed / success 都是「操作是否成功」，页面当前不读，原样带回
-    if (cmd === 'providerSwitch' || cmd === 'providerCloseAll') {
+    if (cmd === 'providerSwitch' || cmd === 'providerCloseAll' || cmd === 'providerCloseOne') {
       return { ok: r.switched !== undefined ? !!r.switched : (r.closed !== undefined ? !!r.closed : !!r.success) };
     }
     return {};
@@ -255,7 +259,12 @@
         if (data.ok === false) reject(new Error(data.error || '调用失败'));
         else resolve(data);
       });
-      window.OCBridge.call(JSON.stringify(Object.assign({ id: id, cmd: cmd }, payload || {})));
+      // 信封用保留字段 __ocId，不能用 id —— payload 里常有业务 id（providerCloseOne 的
+      // 连接 id、setActive/deleteProfile 的路由器 id），用 id 会被 payload 覆盖，
+      // 原生回包找不到回调，Promise 永久挂起（页面表现为「点了没反应」）。
+      const body = Object.assign({}, payload || {});
+      delete body.__ocId;
+      window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
     });
   }
 

@@ -35,6 +35,13 @@
         </div>
 
         <div class="card">
+          <label>后端类型</label>
+          <select id="f-backend" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:15px">
+            <option value="mihomo">Mihomo / Clash Meta（OpenClash / PassWall）</option>
+            <option value="singbox" disabled>sing-box（未实现）</option>
+            <option value="adguard" disabled>AdGuard Home（未实现）</option>
+          </select>
+          <div class="hint" style="margin-top:6px">目前只支持 mihomo 内核。其他后端会在后续版本加入。</div>
           <label>路由器名称</label>
           <input id="f-name" placeholder="比如「家里」「公司」（可留空）" value="">
           <label>Mihomo API 地址</label>
@@ -99,8 +106,11 @@
             const active = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
             const nameInput = document.querySelector('#f-name');
             const typedName = nameInput ? nameInput.value.trim() : '';
+            const backendInput = document.querySelector('#f-backend');
+            const backend = backendInput ? backendInput.value : 'mihomo';
             const profile = Object.assign({}, active || {}, {
               name: typedName || (active && active.name) || '默认',
+              backend: backend,
               host: next.host, port: next.port, apiSecret: next.secret,
               sshUser: next.sshUser, sshPort: next.sshPort, sshPassword: next.sshPassword
             });
@@ -195,8 +205,10 @@
           const su = document.querySelector('#f-sshuser'); if (su) su.value = r.sshUser || 'root';
           const sp = document.querySelector('#f-sshport'); if (sp) sp.value = r.sshPort || '22';
           const sw = document.querySelector('#f-sshpass'); if (sw) sw.value = r.sshPassword || '';
-          const nm = document.querySelector('#f-router-name');
+          const nm = document.querySelector('#f-name');
           if (nm) nm.value = r.name || '';
+          const bk = document.querySelector('#f-backend');
+          if (bk) bk.value = r.backend || 'mihomo';
           window.OCApp.toast('已载入「' + (r.displayName || r.name || r.host) + '」，改完点保存');
         });
       });

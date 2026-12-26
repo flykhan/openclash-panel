@@ -40,7 +40,7 @@ data class ProviderCapabilities(
     val traffic: Boolean = true,         // 实时流量
     val logs: Boolean = true,            // 实时日志
     val closeConnections: Boolean = true,
-    val closeOneConnection: Boolean = false // 断开全部连接
+    val closeOneConnection: Boolean = false // 断开单个连接
 )
 
 /**
