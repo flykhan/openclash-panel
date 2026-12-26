@@ -12,6 +12,7 @@ import androidx.core.service.quicksettings.TileServiceCompat
 import com.flykhan.openclash.MainActivity
 import com.flykhan.openclash.R
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.GroupPicker
 import com.flykhan.openclash.core.MihomoClient
 import com.flykhan.openclash.core.ProxyGroup
 import com.flykhan.openclash.notify.NodeNotification
@@ -33,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
  * 单击：
  *  1. 读激活的 [com.flykhan.openclash.SecureStore.RouterProfile]，没配置 -> UNAVAILABLE「未配置」
  *  2. 收藏为空 -> INACTIVE「未收藏节点」，并打开 App 代理页让用户去收藏
- *  3. 拉策略组，挑主策略组（Selector 优先、成员最多），连不上 -> INACTIVE「连不上内核」
+ *  3. 拉策略组 + 内核 mode，挑主策略组（rule 模式排除 GLOBAL），连不上 -> INACTIVE「连不上内核」
  *  4. 收藏里不在当前组 `all` 中的节点跳过；全跳过 -> INACTIVE「收藏节点不在组内」+ 打开代理页
  *  5. 当前节点在收藏里 -> 切到收藏列表的下一个（循环）；不在 -> 切到收藏的第一个
  *  6. 切换成功 -> ACTIVE + 新节点名；失败 -> INACTIVE「切换失败」
@@ -109,11 +110,18 @@ class SwitchNodeTileService : TileService() {
         try {
             val cacheKey = "${profile.host}:${profile.port}"
             val groups = groupsCached(client, cacheKey, force = false)
-            val group = NodeNotification.pickPrimaryGroup(groups)
+            // 带收藏 + mode：与小组件 / 通知 / 故障自愈共用 GroupPicker 的同一套算法。
+            // mode 不能省：不传会选中 GLOBAL，而它在 rule 模式下不承载流量，
+            // 磁贴切了等于没切。
+            val group = NodeNotification.pickPrimaryGroup(
+                groups, favorites, NodeNotification.modeCached(client)
+            )
                 ?: return TileResult(Tile.STATE_INACTIVE, "连不上内核")
 
-            // 4) 收藏里挑出当前组真正有的节点
-            val usable = favorites.filter { group.all.contains(it) }
+            // 4) 收藏里挑出当前组真正有的节点。
+            // 走归一化兜底：收藏可能缺 emoji 前缀（`日本S01 | IEPL` vs `🇯🇵 日本S01 | IEPL`），
+            // 只精确匹配会误报「收藏节点不在组内」，让用户白跑一趟代理页。
+            val usable = GroupPicker.resolveFavorites(favorites, group.all)
             if (usable.isEmpty()) {
                 // 内核是通的，只是收藏和当前组对不上，让用户去改收藏
                 return TileResult(Tile.STATE_INACTIVE, "收藏节点不在组内", openApp = true)
@@ -166,7 +174,11 @@ class SwitchNodeTileService : TileService() {
         try {
             // 面板展开时拉一次新的，保证显示的 now 是准的
             val groups = groupsCached(client, "${profile.host}:${profile.port}", force = true)
-            val group = NodeNotification.pickPrimaryGroup(groups)
+            // 同上：显示路径也要用同一套算法，否则磁贴显示的节点和它切进去的
+            // 不在同一个组里（mode 同理，见 decide()）
+            val group = NodeNotification.pickPrimaryGroup(
+                groups, profile.favorites, NodeNotification.modeCached(client)
+            )
             val now = group?.now.orEmpty()
             return if (now.isBlank()) {
                 TileResult(Tile.STATE_INACTIVE, "连不上内核")

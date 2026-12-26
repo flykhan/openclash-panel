@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.flykhan.openclash.SecureStore
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.GroupPicker
 import com.flykhan.openclash.core.ProxyGroup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -178,8 +179,14 @@ class FailoverGuard(
 
         val client = runCatching { AppConfigStore.toClient(profile) }.getOrNull() ?: return
         try {
+            // 带上收藏 + mode：选组算法与小组件 / 通知共用 GroupPicker。
+            // 不传收藏的话守卫会切 A 组、小组件却显示 B 组（多 Selector 配置下）；
+            // 不传 mode 的话会选中 GLOBAL —— 它在 rule 模式下不承载流量，
+            // 探它永远健康（漏报），切它等于空转（切了没用）。
             val group = NodeNotification.pickPrimaryGroup(
-                NodeNotification.groupsCached(client)
+                NodeNotification.groupsCached(client),
+                profile.favorites,
+                NodeNotification.modeCached(client)
             ) ?: return
             val current = group.now.ifBlank { NodeNotification.currentNode(context) }
             if (current.isBlank()) return
@@ -324,6 +331,11 @@ class FailoverGuard(
      * 探测候选节点的延迟：那会让每次切换多等好几秒，而且备用节点本身也可能
      * 正好在抖。切过去之后由下一轮探测接手判断。
      *
+     * 名字匹配走 [GroupPicker.resolveFavorites]：收藏名可能缺 emoji 前缀
+     * （实测收藏存的是 `日本S01 | IEPL`，内核里的真名是 `🇯🇵 日本S01 | IEPL`）。
+     * 只精确匹配的话会误判成「收藏里没有可用备用节点」直接放弃 ——
+     * 而实际上那个节点好好地在组里。
+     *
      * 1. 当前节点在收藏里 → 按策略组 all 的顺序取它后面的第一个，到末尾绕回开头
      * 2. 当前节点不在收藏里 → 取收藏列表的第一个可用节点（按收藏声明顺序）
      * 3. 收藏里除了当前节点没有别的 → null（没得切）
@@ -333,10 +345,9 @@ class FailoverGuard(
         group: ProxyGroup,
         current: String
     ): String? {
-        val favs = favorites.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (favs.isEmpty()) return null
-        // 收藏里能匹配到当前策略组节点的那些
-        val members = favs.filter { group.all.contains(it) }
+        // 收藏里能匹配到当前策略组节点的那些。
+        // 返回值是**内核里的真名**，可以直接和 current / group.all 比较。
+        val members = GroupPicker.resolveFavorites(favorites, group.all)
         if (members.isEmpty()) return null
 
         val candidates = members.filter { it != current }

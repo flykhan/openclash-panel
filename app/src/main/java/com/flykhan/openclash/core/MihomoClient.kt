@@ -98,6 +98,26 @@ class MihomoClient(
         }
     }
 
+    /**
+     * 拿运行配置，主要用 mode（rule / global / direct）。
+     *
+     * 为什么选组需要它：mihomo 的 `GLOBAL` 选择器**只在 explicit `global`
+     * 模式下参与路由**。`rule` 模式（mihomo 的默认值）下改 `GLOBAL`
+     * 不影响任何真实流量，所以「选主策略组」时必须先知道当前模式，
+     * 否则会把一个不承载流量的组当成主组 —— 故障自愈会去探它、切它，
+     * 通知和小组件会显示它的 `now`，全都不对用户。
+     *
+     * 失败返回 null。调用方要**保守处理：当成 rule**（见 [GroupPicker]）。
+     */
+    suspend fun mode(): String? {
+        return try {
+            val (code, text) = execute("/configs")
+            if (code != 200) null else JSONObject(text).optString("mode").ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** 列出所有策略组（只保留有 now 且 all 非空的） */
     suspend fun groups(): List<ProxyGroup> {
         return try {

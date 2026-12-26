@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.widget.WidgetRefresher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +54,17 @@ class NodeMonitorService : Service() {
 
     /** 切换 / 测速的一次性任务 */
     private var actionJob: Job? = null
+
+    /**
+     * 初始化协程（确认配置 → 首帧通知 → 流量订阅 → 历史采样 → 起守卫）。
+     *
+     * 为什么必须和 [actionJob] 分开：通知栏的「切换 / 测速」是用户随时会点的，
+     * 它们以前用 `actionJob?.cancel()` 把初始化一起杀掉 —— 而初始化要先等
+     * `currentNode()` 的一次网络往返才走到 observeTraffic()/startHistorySampling()/
+     * applyFailover()。用户手快一点，守卫和流量订阅就全都没起来，可 `isRunning`
+     * 已经置 true，设置页照样显示「运行中」，故障自愈静默失效。
+     */
+    private var initJob: Job? = null
 
     /** 流量历史采样任务 */
     private var historyJob: Job? = null
@@ -123,9 +135,10 @@ class NodeMonitorService : Service() {
             }
         }
 
-        // 首次启动：先确认配置可用，没配置就直接收工，不占前台服务名额
-        actionJob?.cancel()
-        actionJob = scope.launch {
+        // 首次启动：先确认配置可用，没配置就直接收工，不占前台服务名额。
+        // 注意取消的是 initJob，不是 actionJob —— 见 initJob 的注释。
+        initJob?.cancel()
+        initJob = scope.launch {
             val cfg = runCatching { AppConfigStore.load(this@NodeMonitorService) }.getOrNull()
             if (cfg == null || !AppConfigStore.isUsable(cfg)) {
                 withContext(Dispatchers.Main) { stopSelf() }
@@ -170,6 +183,11 @@ class NodeMonitorService : Service() {
         failoverMessage = "节点 $from 不可用，已切到 $to"
         failoverAt = System.currentTimeMillis()
         pushNotification()
+        // 桌面小组件也要跟着刷：不刷的话它最长 30 分钟（轮询周期）还显示旧节点，
+        // 而且 NodeWidgetProvider 会把**未选中的旧节点**高亮成当前节点 ——
+        // 要等 10 分钟后才挂上「旧」标记，这期间用户看到的是错的。
+        // 和 MainActivity / SwitchNodeTileService 的切节点成功分支保持一致。
+        WidgetRefresher.refreshAll(this)
     }
 
     /** 备用节点全挂了：守卫放弃，通知里说清楚，别让用户以为还在自动恢复 */
@@ -296,6 +314,7 @@ class NodeMonitorService : Service() {
         guard = null
         trafficJob?.cancel()
         actionJob?.cancel()
+        initJob?.cancel()
         historyJob?.cancel()
         scope.cancel()
         started = false

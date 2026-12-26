@@ -11,6 +11,7 @@ import com.flykhan.openclash.MainActivity
 import com.flykhan.openclash.R
 import com.flykhan.openclash.SecureStore
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.GroupPicker
 import com.flykhan.openclash.core.MihomoClient
 import com.flykhan.openclash.core.ProxyGroup
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,9 @@ object NodeNotification {
     /** 缓存：时间戳 + 结果。TileService 和 Service 共用，省一次 HTTP 往返。 */
     private val cache = AtomicReference<Pair<Long, List<ProxyGroup>>?>(null)
 
+    /** mode() 的缓存，和 [cache] 同生命周期：一次选组只该打一次 /configs */
+    private val modeCache = AtomicReference<Pair<Long, String>?>(null)
+
     fun ensureChannel(context: Context) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -82,6 +86,7 @@ object NodeNotification {
     /** 清缓存，配置变更后可以调用让它立刻重新拉取 */
     fun invalidateCache() {
         cache.set(null)
+        modeCache.set(null)
     }
 
     /**
@@ -103,15 +108,66 @@ object NodeNotification {
     }
 
     /**
-     * 主策略组：第一个 type == "Selector" 且成员数最多的组。
-     * 没有 Selector 时退化成成员最多的组。名字不写死，跟着内核配置走。
+     * 带缓存的 [MihomoClient.mode]。
+     *
+     * 为什么也要缓存：选组现在要 mode + groups 两样东西，而选组在通知首帧、
+     * 故障自愈的每个 tick、磁贴每次点击都会发生。不缓存就是每次多一个 HTTP 往返。
+     *
+     * 失败时退回旧值；没有旧值就返回 null —— 调用方（[GroupPicker]）会按
+     * **保守的 rule** 处理，也就是排除 `GLOBAL`。
      */
-    fun pickPrimaryGroup(groups: List<ProxyGroup>): ProxyGroup? {
-        if (groups.isEmpty()) return null
-        val selector = groups
-            .filter { it.type.equals("Selector", ignoreCase = true) }
-            .maxByOrNull { it.all.size }
-        return selector ?: groups.maxByOrNull { it.all.size }
+    suspend fun modeCached(client: MihomoClient): String? {
+        val now = System.currentTimeMillis()
+        val cached = modeCache.get()
+        if (cached != null && now - cached.first < CACHE_TTL_MS) return cached.second
+        val fresh = runCatching { client.mode() }.getOrNull()
+        if (fresh != null) {
+            modeCache.set(now to fresh)
+            return fresh
+        }
+        return cached?.second
+    }
+
+    /**
+     * 主策略组。算法统一在 [GroupPicker]，这里只做转发。
+     *
+     * 为什么必须统一：以前这里是「成员最多的 Selector」，而桌面小组件那边是
+     * 「含收藏最多的组」，多 Selector 配置下会选出不同的组 —— 故障自愈在 A 组
+     * 切了节点，小组件却显示 B 组的当前节点。
+     *
+     * [favorites] 不传时退化成「不含收藏信息」的老行为，那只是给还没拿到收藏的
+     * 调用方留的兼容口。新代码都应该把收藏传进来（见 [activeConfigAndFavorites]）。
+     *
+     * [mode] 是内核 `/configs` 的 `mode`。**调用方必须传**（用 [modeCached]），
+     * 否则选组会把 `GLOBAL` 当成主组 —— 它在 rule 模式下不承载流量，
+     * 故障自愈会去探它、切它，通知和小组件会显示它的 `now`。传 null 时
+     * [GroupPicker] 按保守的 rule 处理（排除 `GLOBAL`）。
+     */
+    fun pickPrimaryGroup(
+        groups: List<ProxyGroup>,
+        favorites: List<String> = emptyList(),
+        mode: String? = null
+    ): ProxyGroup? = GroupPicker.pick(groups, favorites, mode)
+
+    /**
+     * 读「激活的那台」的配置 + 收藏。
+     *
+     * 收藏只挂在 [SecureStore.RouterProfile] 上，老的 [SecureStore.AppConfig]
+     * 没有这个字段，所以还没迁移出 profile 的兼容路径下收藏是空的 ——
+     * 那时选组退化成老行为，不会比改之前更差。
+     *
+     * 用 [AppConfigStore.activeProfile] 一次读出两样东西，而不是先
+     * [AppConfigStore.load] 再单独读一次 profile：后者会把 Keystore 解密做两遍
+     * （[AppConfigStore.load] 内部本来就调了一次 activeProfile），而这个方法
+     * 在通知首帧和 60 秒一次的提示过期检查里都会被调到。
+     */
+    private suspend fun activeConfigAndFavorites(
+        context: Context
+    ): Pair<SecureStore.AppConfig, List<String>> {
+        val profile = runCatching { AppConfigStore.activeProfile(context) }.getOrNull()
+        if (profile != null) return profile.toAppConfig() to profile.favorites
+        val legacy = runCatching { SecureStore.load(context) }.getOrDefault(SecureStore.AppConfig())
+        return legacy to emptyList()
     }
 
     /** 从当前节点往后循环取下一个，单成员组返回 null */
@@ -128,12 +184,13 @@ object NodeNotification {
      */
     suspend fun switchToNext(context: Context): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val cfg: SecureStore.AppConfig = AppConfigStore.load(context)
+            val (cfg, favorites) = activeConfigAndFavorites(context)
             if (!AppConfigStore.isUsable(cfg)) return@runCatching null
             val client = AppConfigStore.toClient(cfg)
             try {
                 val groups = groupsCached(client)
-                val group = pickPrimaryGroup(groups) ?: return@runCatching null
+                val group = GroupPicker.pick(groups, favorites, modeCached(client))
+                    ?: return@runCatching null
                 val next = nextNode(group) ?: return@runCatching null
                 if (client.switchNode(group.name, next)) next else null
             } finally {
@@ -145,11 +202,12 @@ object NodeNotification {
     /** 测主策略组当前节点的延迟，返回毫秒 */
     suspend fun measureCurrentDelay(context: Context): Int? = withContext(Dispatchers.IO) {
         runCatching {
-            val cfg = AppConfigStore.load(context)
+            val (cfg, favorites) = activeConfigAndFavorites(context)
             if (!AppConfigStore.isUsable(cfg)) return@runCatching null
             val client = AppConfigStore.toClient(cfg)
             try {
-                val group = pickPrimaryGroup(groupsCached(client)) ?: return@runCatching null
+                val group = GroupPicker.pick(groupsCached(client), favorites, modeCached(client))
+                    ?: return@runCatching null
                 if (group.now.isBlank()) return@runCatching null
                 client.delay(group.now)
             } finally {
@@ -161,11 +219,11 @@ object NodeNotification {
     /** 读当前节点名（通知首帧 / 恢复显示用） */
     suspend fun currentNode(context: Context): String = withContext(Dispatchers.IO) {
         runCatching {
-            val cfg = AppConfigStore.load(context)
+            val (cfg, favorites) = activeConfigAndFavorites(context)
             if (!AppConfigStore.isUsable(cfg)) return@runCatching ""
             val client = AppConfigStore.toClient(cfg)
             try {
-                pickPrimaryGroup(groupsCached(client))?.now ?: ""
+                GroupPicker.pick(groupsCached(client), favorites, modeCached(client))?.now ?: ""
             } finally {
                 runCatching { client.close() }
             }
