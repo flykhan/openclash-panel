@@ -101,6 +101,15 @@
       'settings.summaryBackup': '导出 / 导入加密文件',
       'settings.summaryFavorites': '{0} 个收藏',
       'settings.historyRemovedNotice': '流量历史已从导航栏移除。已采集的数据仍保留在本机，未删除。',
+      'settings.diagTitle': '诊断报告',
+      'settings.diagHint': '生成一份脱敏报告，贴到 issue 里方便排查。',
+      'settings.diagGenerate': '生成诊断报告',
+      'settings.diagCopy': '复制',
+      'settings.diagClose': '关闭',
+      'settings.diagCopied': '已复制',
+      'settings.diagCopyFail': '复制失败，请手动全选',
+      'settings.diagGenerating': '生成中…',
+      'settings.diagEmpty': '报告为空',
 
       // 通用动作 / 状态（跨页面复用）
       'common.switching': '切换中…',
@@ -532,6 +541,15 @@
       'settings.summaryBackup': 'Export / import encrypted',
       'settings.summaryFavorites': 'Favorites: {0}',
       'settings.historyRemovedNotice': 'Traffic history was removed from the nav bar. Collected data is still kept on this device.',
+      'settings.diagTitle': 'Diagnostic report',
+      'settings.diagHint': 'Generates a sanitized report to paste into an issue.',
+      'settings.diagGenerate': 'Generate report',
+      'settings.diagCopy': 'Copy',
+      'settings.diagClose': 'Close',
+      'settings.diagCopied': 'Copied',
+      'settings.diagCopyFail': 'Copy failed, select manually',
+      'settings.diagGenerating': 'Generating…',
+      'settings.diagEmpty': 'Report is empty',
 
       // 通用动作 / 状态（跨页面复用）
       'common.switching': 'Switching…',
