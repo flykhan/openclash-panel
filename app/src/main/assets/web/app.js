@@ -54,6 +54,12 @@
     ));
   }
 
+  // i18n 取词。i18n.js 没加载时退回 key 本身（参数原样返回），页面不至于白屏。
+  // 页面里取翻译一律走这里（或 window.OCApp.t），不要直接调 window.OCI18n。
+  function t() {
+    return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0];
+  }
+
   let toastTimer = null;
   function toast(msg, ms) {
     const el = $('#toast');
@@ -181,7 +187,7 @@
       const delay = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
       if (isFinite(delay) && delay > 0) return { delay: delay };
       // 补一个 message，让页面显示「超时/请求失败」而不是「无延迟数据」
-      return { message: r.message || r.error || '超时或请求失败' };
+      return { message: r.message || r.error || t('common.timeoutOrFailed') };
     }
     if (cmd === 'providerConnections') {
       return {
@@ -388,10 +394,10 @@
       }
     }
     if (label) {
-      label.textContent = pull.refreshing ? '刷新中…'
-        : pull.done ? '✓ 已刷新'
-        : pull.dist >= PULL_TRIGGER ? '松手刷新'
-        : '下拉刷新';
+      label.textContent = pull.refreshing ? t('pull.refreshing')
+        : pull.done ? t('pull.done')
+        : pull.dist >= PULL_TRIGGER ? t('pull.release')
+        : t('pull.idle');
     }
   }
 
@@ -556,33 +562,35 @@
 
     let body = '';
     if (!currentPage) {
-      body = '<div class="empty">页面模块未加载</div>';
+      body = '<div class="empty">' + esc(t('app.pageNotLoaded')) + '</div>';
     } else {
       try {
         body = view === 'net' ? currentPage.render(netTab) : currentPage.render();
       } catch (e) {
-        body = '<div class="empty">渲染失败: ' + esc(e.message) + '</div>';
+        body = '<div class="empty">' + esc(t('app.renderFailed', e.message)) + '</div>';
       }
     }
 
+    document.title = t('app.title');
+
     app.innerHTML = `
       <header>
-        <h1>OC 面板</h1>
+        <h1>${esc(t('app.title'))}</h1>
         <div class="status">
-          <span class="dot ${cfg ? 'on' : 'off'}"></span>${cfg ? esc(cfg.host) : '未配置'}
+          <span class="dot ${cfg ? 'on' : 'off'}"></span>${cfg ? esc(cfg.host) : esc(t('status.notConfigured'))}
         </div>
       </header>
       <div id="pull-indicator">
         <div class="pull-arrow">↓</div>
-        <div class="pull-label">下拉刷新</div>
+        <div class="pull-label">${esc(t('pull.idle'))}</div>
       </div>
       <main>${body}</main>
       <nav>
-        ${navBtn('proxy', '⚡', '代理')}
-        ${navBtn('net', '📊', '状态')}
-        ${navBtn('history', '🕘', '历史')}
-        ${navBtn('sub', '📦', '订阅')}
-        ${navBtn('settings', '⚙', '设置')}
+        ${navBtn('proxy', '⚡', t('nav.proxy'))}
+        ${navBtn('net', '📊', t('nav.net'))}
+        ${navBtn('history', '🕘', t('nav.history'))}
+        ${navBtn('sub', '📦', t('nav.sub'))}
+        ${navBtn('settings', '⚙', t('nav.settings'))}
       </nav>
     `;
 
@@ -607,7 +615,7 @@
         if (view === 'net') currentPage.bind(netTab);
         else currentPage.bind();
       } catch (e) {
-        toast('绑定失败: ' + e.message, 3000);
+        toast(t('app.bindFailed', e.message), 3000);
       }
     }
     // bind() 里可能又调用了 reload()，DOM 会被重建，这里再同步一次指示器状态
@@ -617,7 +625,9 @@
   }
 
   function navBtn(key, icon, label) {
-    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}" onclick="window.__ocNav('${key}')"><span class="ic">${icon}</span>${label}</button>`;
+    // label 统一 esc：语言包约定是纯文本（i18n.js 顶部有写），
+    // 万一以后有人塞了 HTML，转义掉也比把导航栏撑坏强。
+    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}" onclick="window.__ocNav('${key}')"><span class="ic">${icon}</span>${esc(label)}</button>`;
   }
 
   // 内联 onclick 用：部分 ROM 的 WebView 上 addEventListener 绑的 click 不触发
@@ -656,6 +666,10 @@
   window.OCApp = {
     get cfg() { return cfg; },
     get view() { return view; },
+    // i18n：页面统一从这里取词 / 切语言（i18n.js 未加载时退回 key 本身）
+    t: function () { return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0]; },
+    setLang: function (l) { if (window.OCI18n) window.OCI18n.setLang(l); },
+    currentLang: function () { return window.OCI18n ? window.OCI18n.currentLang() : 'zh-CN'; },
     api: api,
     ws: ws,
     ssh: ssh,
@@ -676,6 +690,14 @@
     activeRouter: activeRouter,
     refresh: function () { return triggerRefresh(); },
   };
+
+  /* ---------- 语言切换 ---------- */
+  // i18n.js 的 setLang() 会派发 oc:langchange。这里整页重绘让文案跟着变：
+  // 导航栏、顶栏、下拉指示器都在 render() 里，页面内容由各页面的 render() 生成。
+  // 注意：重绘会丢掉当前页表单里没保存的输入（和 reload() 的既有行为一致）。
+  window.addEventListener('oc:langchange', function () {
+    render();
+  });
 
   /* ---------- 启动 ---------- */
   bindPull();
