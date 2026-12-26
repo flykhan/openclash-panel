@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  English strings for the native side (notification / QS tile / widget).
+  These follow the system language, not the in-app (WebView) language switch —
+  see NodeNotification's KDoc for why.
+-->
+<resources>
+    <string name="app_name">OC Panel</string>
+
+    <!-- ============ Notification ============ -->
+    <string name="notif_channel_name">Node status</string>
+    <string name="notif_channel_desc">Current node and live speed</string>
+
+    <string name="notif_title">OC Panel</string>
+    <string name="notif_no_node">No node yet</string>
+    <string name="notif_current_node">Current: %1$s</string>
+
+    <string name="notif_switched">Switched to %1$s</string>
+    <string name="notif_switch_failed">Switch failed — check the panel</string>
+    <string name="notif_speedtest_running">Testing…</string>
+    <string name="notif_speedtest_done">%1$d ms</string>
+    <string name="notif_speedtest_failed">Speed test failed</string>
+    <string name="notif_connected_waiting">Connected, waiting for traffic…</string>
+
+    <string name="notif_auto_switched">Auto-switched: %1$s → %2$s</string>
+    <string name="notif_failover_switched">%1$s unavailable, switched to %2$s</string>
+    <string name="notif_auto_switch_gave_up">Auto-switch gave up</string>
+    <string name="notif_failover_gave_up">%1$s unavailable and no backup works. Switch manually.</string>
+
+    <string name="notif_timeout">Background service hit its time limit and stopped</string>
+
+    <string name="action_switch">Switch</string>
+    <string name="action_speedtest">Test</string>
+    <string name="action_stop">Stop</string>
+
+    <!-- ============ QS tile ============ -->
+    <string name="tile_label">Switch node</string>
+    <string name="tile_state_unconfigured">Not configured</string>
+    <string name="tile_state_no_favorites">No favorites</string>
+    <string name="tile_state_unreachable">Core unreachable</string>
+    <string name="tile_state_not_in_group">Favorites not in group</string>
+    <string name="tile_switch_failed">Switch failed</string>
+    <string name="tile_subtitle_format">%1$s, %2$s</string>
+</resources>

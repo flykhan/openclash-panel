@@ -40,6 +40,15 @@ data class NodeStatus(
  * 抽出来是因为 QS Tile 和前台服务都要做「切到下一个节点」和「挑主策略组」，
  * 两边各写一份必然会跑偏。这里只做无状态的纯计算 + 一次性的 IO，
  * 不持有任何 Context 生命周期之外的东西。
+ *
+ * i18n：本对象以及 NodeMonitorService / SwitchNodeTileService / 小组件里的
+ * 用户可见文案一律走字符串资源（values 与 values-en 下的 strings.xml），
+ * 代码里不再出现中文字面量。
+ *
+ * 原生文案跟随**系统语言**（存在 values-en 就自动走英文），**不跟随 App 内
+ * （WebView 前端）的语言切换** —— 前端自己管自己的一套。要让原生也跟 App 内
+ * 切换，得用 AppCompatDelegate.setApplicationLocales()（AppCompat 1.6+，
+ * 且要动 Activity 基类与所有 getString 调用点），这次没做。
  */
 object NodeNotification {
 
@@ -66,20 +75,20 @@ object NodeNotification {
     fun ensureChannel(context: Context) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "节点状态",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "显示当前节点与实时网速"
-                    setShowBadge(false)
-                    enableVibration(false)
-                    enableLights(false)
-                    setSound(null, null)
-                }
-                nm.createNotificationChannel(channel)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notif_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = context.getString(R.string.notif_channel_desc)
+                setShowBadge(false)
+                enableVibration(false)
+                enableLights(false)
+                setSound(null, null)
             }
+            // 每次都调，不再判空：渠道已存在时系统只更新名称/描述（不会覆盖用户在
+            // 系统设置里改过的重要性），这样切换系统语言后渠道名也跟着变。
+            nm.createNotificationChannel(channel)
         }
     }
 
@@ -275,12 +284,14 @@ object NodeNotification {
      * 标题固定「OC 面板」，正文是当前节点，副标题是上下行速度。
      */
     fun build(context: Context, status: NodeStatus): Notification {
-        val nodeText = status.node.ifBlank { "未获取到节点" }
+        val nodeText = status.node.ifBlank { context.getString(R.string.notif_no_node) }
         // 自愈提示优先：用户最想知道的是「刚才发生了什么」，而不是当前挂着哪个节点
-        val contentText = status.notice.ifBlank { "当前节点：$nodeText" }
+        val contentText = status.notice.ifBlank {
+            context.getString(R.string.notif_current_node, nodeText)
+        }
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("OC 面板")
+            .setContentTitle(context.getString(R.string.notif_title))
             .setContentText(contentText)
             .setSubText(speedLine(status))
             .setContentIntent(openAppIntent(context))
@@ -296,9 +307,21 @@ object NodeNotification {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(status.extra))
         }
 
-        builder.addAction(0, "切换", serviceAction(context, ACTION_SWITCH, 11))
-        builder.addAction(0, "测速", serviceAction(context, ACTION_SPEEDTEST, 12))
-        builder.addAction(0, "停止", serviceAction(context, ACTION_STOP, 13))
+        builder.addAction(
+            0,
+            context.getString(R.string.action_switch),
+            serviceAction(context, ACTION_SWITCH, 11)
+        )
+        builder.addAction(
+            0,
+            context.getString(R.string.action_speedtest),
+            serviceAction(context, ACTION_SPEEDTEST, 12)
+        )
+        builder.addAction(
+            0,
+            context.getString(R.string.action_stop),
+            serviceAction(context, ACTION_STOP, 13)
+        )
 
         return builder.build()
     }

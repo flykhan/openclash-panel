@@ -856,6 +856,24 @@ class MainActivity : AppCompatActivity() {
                 AppConfigStore.migrateLegacy(this)
                 return replyOk()
             }
+
+            /**
+             * 一键诊断包：采集脱敏后的环境信息，回一份 markdown 给前端。
+             *
+             * 只回 `markdown` + `summary` 两个字段，**不回 Report 对象本身** ——
+             * Report 里有 hostMasked / 日志原文这些「已经脱敏但仍是环境信息」的
+             * 字段，没有理由让它们多一条出口。前端拿 markdown 去复制粘贴就够了。
+             *
+             * 采集本身绝不抛异常（Diagnostics.collect 内部逐项降级成「未知」），
+             * 所以这个分支不会走到 replyFailThen；真出了意外也由 call() 的兜底
+             * catch 兜住，回一个带 id 的失败包，不会让前端挂起到超时。
+             */
+            "diagnostics" -> {
+                val r = com.flykhan.openclash.core.Diagnostics.collect(this)
+                return replyOk(JSONObject()
+                    .put("markdown", com.flykhan.openclash.core.Diagnostics.toMarkdown(r))
+                    .put("summary", com.flykhan.openclash.core.Diagnostics.summaryLine(r)))
+            }
             /* ---------- 配置导入 / 导出（换机迁移） ---------- */
 
             /**

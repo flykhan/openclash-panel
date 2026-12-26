@@ -54,6 +54,12 @@
     importText: '',
     importPassword: '',
     lastExportPath: '',
+    // 诊断报告面板。markdown 也放这里而不是只放 textarea.value：
+    // reload() 会重建 DOM，用户生成完报告又切了个语言，报告不该凭空消失。
+    // 只在内存里，不写 localStorage —— 报告里有环境信息，不该长期落盘。
+    diagOpen: false,
+    diagBusy: false,
+    diagText: '',
     busy: false,
     // 故障自愈开关。favorites 用 -1 表示「还没从原生读到」，
     // 这时不能禁用复选框，否则状态回来之前用户会以为没收藏节点。
@@ -401,6 +407,27 @@
           ${segRow('data-btn-style-opt', BTN_OPTS, curBtnStyle)}
       `;
 
+      // 诊断小包（「一键诊断包」，docs/CREATIVE.md 第 3 条）。
+      //
+      // 文案走 tf() 中文兜底而不是直接写死：i18n.js 还没这两条 key，
+      // 按本轮约定「缺 key 报给上游，不改 i18n.js」，先用 tf 兜住，
+      // key 补上之后这里自动变成翻译，不用再改代码。
+      //
+      // 用 textarea 而不是 <pre>：报告要「全选复制」，textarea 自带选中/滚动，
+      // 而且 readonly 能防止用户手滑改坏再复制出去。
+      const diagBody = `
+          <div style="font-weight:600;font-size:var(--fs-base)">${tf('settings.diagTitle', '诊断报告')}</div>
+          <div class="hint" style="margin-top:4px">${tf('settings.diagHint', '一键生成脱敏报告：版本 / 设备 / 网络 / 配置形态 / 连通性 / 近期日志。密钥、完整 IP、SSID 原文都会被过滤，可直接贴到 issue。')}</div>
+          <button class="btn ghost" data-act="diagnostics" style="margin-top:8px"${ui.diagBusy ? ' disabled' : ''}>${tf('settings.diagGenerate', '生成诊断报告')}</button>
+          <div id="diag-result" style="display:${ui.diagOpen ? 'block' : 'none'};margin-top:10px">
+            <textarea readonly id="diag-text" style="width:100%;height:200px;font-family:monospace;font-size:12px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px">${window.OCApp.esc(ui.diagText)}</textarea>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button class="btn" data-act="diag-copy">${tf('settings.diagCopy', '复制')}</button>
+              <button class="btn ghost" data-act="diag-close">${tf('settings.diagClose', '关闭')}</button>
+            </div>
+          </div>
+      `;
+
       // 6 个折叠分组。组头是 <button>（原生键盘行为 + 对屏幕阅读器友好），
       // 整行 48px 可点；.group-body 里是原来的字段，id 一个没改 ——
       // bind() 里那 200 行保存逻辑因此一行都不用动。
@@ -518,6 +545,7 @@
                    用 .hint（muted 小字）而不是警告样式：数据没丢，不必吓人。 -->
               <div class="hint">${tf('settings.historyRemovedNotice', '流量历史已从导航栏移除。已采集的数据仍保留在本机，未删除。')}</div>
               ${appearanceBody}
+              ${diagBody}
               ${window.OCApp.cfg ? '<div class="group-danger"><button class="btn ghost" data-act="clear">' + t('settings.clearAll') + '</button></div>' : ''}
               <div class="hint">
                 ${t('settings.secretLocation')} <code>${t('settings.luciServices')}</code> → <code>OpenClash</code> → <code>${t('settings.luciPluginSettings')}</code> → <code>${t('settings.luciExternalControl')}</code>${t('settings.luciTabSuffix')}<br><br>
@@ -963,6 +991,102 @@
           // clearConfig 是异步的（丢进线程池）。留足时间再重载，否则重载时
           // Keystore 可能还没清完，配置又会被注入回来
           setTimeout(() => location.reload(), 1000);
+        });
+      }
+
+      /* ---------- 诊断报告 ---------- */
+      // 复制：WebView 里的 navigator.clipboard 要求安全上下文 + 用户手势，
+      // appassets 的 https 源通常满足，但不是所有 ROM 的 WebView 都给；
+      // execCommand 是兜底，两者都失败时明确告诉用户「手动全选复制」，
+      // 而不是静默失败让用户以为已经复制了。
+      function copyText(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).then(function () { return true; })
+            .catch(function () { return legacyCopy(text); });
+        }
+        return Promise.resolve(legacyCopy(text));
+      }
+
+      function legacyCopy(text) {
+        try {
+          const ta = document.querySelector('#diag-text') || document.createElement('textarea');
+          if (!ta.parentNode) {
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            // 屏幕外而不是 display:none：iOS/Android WebView 对不可见节点
+            // 执行 select() 会静默失败
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+          }
+          ta.select();
+          ta.setSelectionRange(0, ta.value.length);
+          const ok = document.execCommand('copy');
+          if (!ta.parentNode || ta.id !== 'diag-text') document.body.removeChild(ta);
+          return !!ok;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      const diagBtn = document.querySelector('[data-act="diagnostics"]');
+      if (diagBtn) {
+        diagBtn.addEventListener('click', async function () {
+          if (ui.diagBusy) return;
+          if (!window.OCApp || typeof window.OCApp.bridgeCall !== 'function') {
+            window.OCApp.toast(t('error.bridgeUnavailable'));
+            return;
+          }
+          ui.diagBusy = true;
+          diagBtn.disabled = true;
+          const original = diagBtn.textContent;
+          diagBtn.textContent = tf('settings.diagGenerating', '生成中…');
+          try {
+            const r = await window.OCApp.bridgeCall('diagnostics', {}, 60000);
+            // 原生只回 markdown + summary；这里只认 markdown，缺了就当失败
+            if (!r || typeof r.markdown !== 'string' || !r.markdown) {
+              throw new Error(tf('settings.diagEmpty', '原生没有返回报告内容'));
+            }
+            ui.diagText = r.markdown;
+            ui.diagOpen = true;
+            const box = document.querySelector('#diag-result');
+            const ta = document.querySelector('#diag-text');
+            if (box) box.style.display = 'block';
+            if (ta) ta.value = ui.diagText;
+            if (r.summary) window.OCApp.toast(String(r.summary));
+          } catch (e) {
+            window.OCApp.toast((e && e.message) || String(e));
+          } finally {
+            ui.diagBusy = false;
+            diagBtn.disabled = false;
+            diagBtn.textContent = original;
+          }
+        });
+      }
+
+      const diagCopy = document.querySelector('[data-act="diag-copy"]');
+      if (diagCopy) {
+        diagCopy.addEventListener('click', function () {
+          const ta = document.querySelector('#diag-text');
+          const text = (ta && ta.value) || ui.diagText || '';
+          if (!text) return;
+          copyText(text).then(function (ok) {
+            if (ok) window.OCApp.toast(tf('settings.diagCopied', '已复制到剪贴板'));
+            // 失败时把报告全选上，用户 Ctrl+C / 长按复制一下就行
+            else {
+              try { if (ta) { ta.focus(); ta.select(); } } catch (e) {}
+              window.OCApp.toast(tf('settings.diagCopyFail', '自动复制失败，请手动全选复制'));
+            }
+          });
+        });
+      }
+
+      const diagClose = document.querySelector('[data-act="diag-close"]');
+      if (diagClose) {
+        diagClose.addEventListener('click', function () {
+          ui.diagOpen = false;
+          const box = document.querySelector('#diag-result');
+          if (box) box.style.display = 'none';
         });
       }
 

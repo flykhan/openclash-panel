@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  English strings for the home-screen widget. Mirrors res/values/widget_strings.xml
+  key for key; the widget code reads these by the same names.
+-->
+<resources>
+    <!-- Top row -->
+    <string name="widget_title">OC Panel</string>
+    <string name="widget_refresh">↻</string>
+    <string name="widget_group_placeholder">Group —</string>
+
+    <!-- Middle row -->
+    <string name="widget_node_placeholder">Tap ↻ to refresh</string>
+    <string name="widget_chip_placeholder">—</string>
+    <!-- Quotes keep the leading space; aapt2 strips it otherwise -->
+    <string name="widget_delay_format">" · %1$dms"</string>
+    <string name="widget_fav_mark">✓</string>
+    <!-- Appended when the data is older than 10 minutes, see NodeWidgetProvider.isStale -->
+    <string name="widget_stale_mark">old</string>
+
+    <!-- Status -->
+    <string name="widget_unconfigured">Not configured — tap to open</string>
+    <string name="widget_unreachable">Cannot reach core — tap ↻</string>
+    <string name="widget_unreachable_short">Offline</string>
+    <string name="widget_no_group">No proxy group available</string>
+    <string name="widget_refreshing">Refreshing…</string>
+    <string name="widget_switching">Switching…</string>
+    <string name="widget_switch_failed">Switch failed — tap ↻</string>
+
+    <!-- Bottom row -->
+    <string name="widget_fav_empty">Add favorites</string>
+    <string name="widget_more_format">+%1$d</string>
+
+    <string name="widget_description">Your favorite nodes — tap one to switch</string>
+    <string name="widget_receiver_label">OC Panel widget</string>
+</resources>

@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.widget.Toast
+import com.flykhan.openclash.R
 import com.flykhan.openclash.core.AppConfigStore
 import com.flykhan.openclash.widget.WidgetRefresher
 import kotlinx.coroutines.CoroutineScope
@@ -109,12 +111,12 @@ class NodeMonitorService : Service() {
                     val next = NodeNotification.switchToNext(this@NodeMonitorService)
                     if (next != null) {
                         currentNode = next
-                        extraText = "已切换到：$next"
+                        extraText = this@NodeMonitorService.getString(R.string.notif_switched, next)
                         // 用户手动切了 → 守卫的失败基线作废，别把刚切完的窗口判成故障。
                         // 不清 failoverMessage：那是上一次自愈的记录，让它自然过期。
                         guard?.resetBaseline()
                     } else {
-                        extraText = "切换失败，检查面板是否可达"
+                        extraText = this@NodeMonitorService.getString(R.string.notif_switch_failed)
                     }
                     // groups() 缓存里还是旧节点，不清掉的话守卫会继续探旧节点
                     NodeNotification.invalidateCache()
@@ -125,10 +127,14 @@ class NodeMonitorService : Service() {
             NodeNotification.ACTION_SPEEDTEST -> {
                 actionJob?.cancel()
                 actionJob = scope.launch {
-                    extraText = "测速中…"
+                    extraText = this@NodeMonitorService.getString(R.string.notif_speedtest_running)
                     pushNotification()
                     val ms = NodeNotification.measureCurrentDelay(this@NodeMonitorService)
-                    extraText = if (ms != null) "延迟：${ms}ms" else "测速失败"
+                    extraText = if (ms != null) {
+                        this@NodeMonitorService.getString(R.string.notif_speedtest_done, ms)
+                    } else {
+                        this@NodeMonitorService.getString(R.string.notif_speedtest_failed)
+                    }
                     pushNotification()
                 }
                 return START_STICKY
@@ -150,7 +156,7 @@ class NodeMonitorService : Service() {
             // 桥接层会以为服务没跑，只存偏好不通知服务，守卫就跟着旧状态跑。
             isRunning = true
             currentNode = NodeNotification.currentNode(this@NodeMonitorService)
-            extraText = "已连接，等待流量数据…"
+            extraText = this@NodeMonitorService.getString(R.string.notif_connected_waiting)
             pushNotification()
             observeTraffic()
             startHistorySampling()
@@ -179,8 +185,8 @@ class NodeMonitorService : Service() {
     /** 守卫切成功了：写自愈文案 + 刷新节点名 + 刷通知 */
     private fun onFailoverSwitched(from: String, to: String) {
         currentNode = to
-        extraText = "已自动切换：$from → $to"
-        failoverMessage = "节点 $from 不可用，已切到 $to"
+        extraText = getString(R.string.notif_auto_switched, from, to)
+        failoverMessage = getString(R.string.notif_failover_switched, from, to)
         failoverAt = System.currentTimeMillis()
         pushNotification()
         // 桌面小组件也要跟着刷：不刷的话它最长 30 分钟（轮询周期）还显示旧节点，
@@ -192,8 +198,8 @@ class NodeMonitorService : Service() {
 
     /** 备用节点全挂了：守卫放弃，通知里说清楚，别让用户以为还在自动恢复 */
     private fun onFailoverGiveUp(node: String) {
-        extraText = "自动切换已放弃"
-        failoverMessage = "节点 $node 不可用，备用节点也不可用，请手动切换"
+        extraText = getString(R.string.notif_auto_switch_gave_up)
+        failoverMessage = getString(R.string.notif_failover_gave_up, node)
         failoverAt = System.currentTimeMillis()
         pushNotification()
     }
@@ -301,12 +307,24 @@ class NodeMonitorService : Service() {
      * 这里主动停掉：宁可让用户下次手动开，也不要把进程崩掉。
      */
     override fun onTimeout(startId: Int) {
+        notifyTimeout()
         stopSelf()
     }
 
     /** API 34 起带前台服务类型的版本，语义同上 */
     override fun onTimeout(startId: Int, foregroundServiceType: Int) {
+        notifyTimeout()
         stopSelf()
+    }
+
+    /**
+     * 到点提示。以前这里是静默 stopSelf()，用户只能看到「通知用着用着就没了」；
+     * 现在弹一条 Toast 说明是被系统时限收走的（本服务是前台服务，Toast 不会被拦）。
+     */
+    private fun notifyTimeout() {
+        runCatching {
+            Toast.makeText(this, getString(R.string.notif_timeout), Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onDestroy() {

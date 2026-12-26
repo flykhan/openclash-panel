@@ -92,7 +92,7 @@ class SwitchNodeTileService : TileService() {
         // 1) 激活的路由器
         val profile = runCatching { AppConfigStore.activeProfile(context) }.getOrNull()
         if (profile == null || !profile.isUsable()) {
-            return TileResult(Tile.STATE_UNAVAILABLE, "未配置")
+            return TileResult(Tile.STATE_UNAVAILABLE, context.getString(R.string.tile_state_unconfigured))
         }
 
         // 2) 收藏（每次点击都重读，用户可能刚在 App 里改过）
@@ -101,12 +101,16 @@ class SwitchNodeTileService : TileService() {
             .filter { it.isNotEmpty() }
             .distinct()
         if (favorites.isEmpty()) {
-            return TileResult(Tile.STATE_INACTIVE, "未收藏节点", openApp = true)
+            return TileResult(
+                Tile.STATE_INACTIVE,
+                context.getString(R.string.tile_state_no_favorites),
+                openApp = true
+            )
         }
 
         // 3) 主策略组
         val client = runCatching { AppConfigStore.toClient(profile) }.getOrNull()
-            ?: return TileResult(Tile.STATE_INACTIVE, "连不上内核")
+            ?: return TileResult(Tile.STATE_INACTIVE, context.getString(R.string.tile_state_unreachable))
         try {
             val cacheKey = "${profile.host}:${profile.port}"
             val groups = groupsCached(client, cacheKey, force = false)
@@ -116,7 +120,10 @@ class SwitchNodeTileService : TileService() {
             val group = NodeNotification.pickPrimaryGroup(
                 groups, favorites, NodeNotification.modeCached(client)
             )
-                ?: return TileResult(Tile.STATE_INACTIVE, "连不上内核")
+                ?: return TileResult(
+                    Tile.STATE_INACTIVE,
+                    context.getString(R.string.tile_state_unreachable)
+                )
 
             // 4) 收藏里挑出当前组真正有的节点。
             // 走归一化兜底：收藏可能缺 emoji 前缀（`日本S01 | IEPL` vs `🇯🇵 日本S01 | IEPL`），
@@ -124,7 +131,11 @@ class SwitchNodeTileService : TileService() {
             val usable = GroupPicker.resolveFavorites(favorites, group.all)
             if (usable.isEmpty()) {
                 // 内核是通的，只是收藏和当前组对不上，让用户去改收藏
-                return TileResult(Tile.STATE_INACTIVE, "收藏节点不在组内", openApp = true)
+                return TileResult(
+                    Tile.STATE_INACTIVE,
+                    context.getString(R.string.tile_state_not_in_group),
+                    openApp = true
+                )
             }
 
             // 5) 选目标：当前在收藏里 -> 下一个（循环）；不在 -> 第一个
@@ -150,7 +161,7 @@ class SwitchNodeTileService : TileService() {
                 WidgetRefresher.refreshAll(context)
                 TileResult(Tile.STATE_ACTIVE, target)
             } else {
-                TileResult(Tile.STATE_INACTIVE, "切换失败")
+                TileResult(Tile.STATE_INACTIVE, context.getString(R.string.tile_switch_failed))
             }
         } finally {
             runCatching { client.close() }
@@ -163,14 +174,14 @@ class SwitchNodeTileService : TileService() {
     private suspend fun refreshResult(context: Context): TileResult {
         val profile = runCatching { AppConfigStore.activeProfile(context) }.getOrNull()
         if (profile == null || !profile.isUsable()) {
-            return TileResult(Tile.STATE_UNAVAILABLE, "未配置")
+            return TileResult(Tile.STATE_UNAVAILABLE, context.getString(R.string.tile_state_unconfigured))
         }
         val hasFavorites = profile.favorites.any { it.isNotBlank() }
         if (!hasFavorites) {
-            return TileResult(Tile.STATE_INACTIVE, "未收藏节点")
+            return TileResult(Tile.STATE_INACTIVE, context.getString(R.string.tile_state_no_favorites))
         }
         val client = runCatching { AppConfigStore.toClient(profile) }.getOrNull()
-            ?: return TileResult(Tile.STATE_INACTIVE, "连不上内核")
+            ?: return TileResult(Tile.STATE_INACTIVE, context.getString(R.string.tile_state_unreachable))
         try {
             // 面板展开时拉一次新的，保证显示的 now 是准的
             val groups = groupsCached(client, "${profile.host}:${profile.port}", force = true)
@@ -181,7 +192,7 @@ class SwitchNodeTileService : TileService() {
             )
             val now = group?.now.orEmpty()
             return if (now.isBlank()) {
-                TileResult(Tile.STATE_INACTIVE, "连不上内核")
+                TileResult(Tile.STATE_INACTIVE, context.getString(R.string.tile_state_unreachable))
             } else {
                 TileResult(Tile.STATE_ACTIVE, now)
             }
@@ -265,13 +276,18 @@ class SwitchNodeTileService : TileService() {
     private fun applyStatus(result: TileResult) {
         runCatching {
             val tile = qsTile ?: return@runCatching
+            val label = getString(R.string.tile_label)
             val subtitle = result.subtitle.take(MAX_SUBTITLE)
             tile.state = result.state
             tile.icon = Icon.createWithResource(this, R.mipmap.ic_launcher)
-            tile.label = LABEL
+            tile.label = label
             tile.subtitle = subtitle
             tile.contentDescription =
-                if (subtitle.isBlank()) LABEL else "$LABEL，$subtitle"
+                if (subtitle.isBlank()) {
+                    label
+                } else {
+                    getString(R.string.tile_subtitle_format, label, subtitle)
+                }
             tile.updateTile()
         }
     }
@@ -322,7 +338,6 @@ class SwitchNodeTileService : TileService() {
     )
 
     private companion object {
-        const val LABEL = "切换节点"
         const val MAX_SUBTITLE = 40
         const val CACHE_TTL_MS = 30_000L
         const val REQUEST_PROXY_PAGE = 2

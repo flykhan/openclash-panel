@@ -712,10 +712,11 @@
   // TODO(i18n)：以下四条文案在 i18n.js 里没有对应 key（缺 proxy.selectNode /
   // proxy.searchNode / proxy.favorites / proxy.testGroupNodes）。按约定不自己加
   // i18n.js（另一个 agent 正在改），先硬编码中文，等 key 补齐后替换。
-  const T_SELECT_NODE = '选择节点';
-  const T_SEARCH_NODE = '搜索节点…';
-  const T_FAVORITES = '收藏';
-  const T_TEST_GROUP_NODES = '测';
+  // i18n：面板文案走语言包（key 已补进 i18n.js）
+  const T_SELECT_NODE = function () { return t('proxy.selectNode'); };
+  const T_SEARCH_NODE = function () { return t('proxy.searchNode'); };
+  const T_FAVORITES = function () { return t('proxy.favorites'); };
+  const T_TEST_GROUP_NODES = function () { return t('proxy.testGroupNodes'); };
 
   function panelMount() {
     if (panel.el) return;
@@ -812,8 +813,8 @@
     const favs = q ? [] : favorites().filter(function (n) { return names.indexOf(n) !== -1; });
     const rest = names.filter(function (n) { return favs.indexOf(n) === -1; });
     let html = '';
-    if (favs.length) html += npSection(T_FAVORITES, favs.map(function (n) { return npNodeRow(n, g); }));
-    html += npSection(T_SELECT_NODE + ' (' + names.length + ')',
+    if (favs.length) html += npSection(T_FAVORITES(), favs.map(function (n) { return npNodeRow(n, g); }));
+    html += npSection(T_SELECT_NODE() + ' (' + names.length + ')',
       rest.map(function (n) { return npNodeRow(n, g); }));
     return names.length ? html : '<div class="np-empty">' + esc(t('common.empty')) + '</div>';
   }
@@ -831,14 +832,14 @@
 
     panel.el.innerHTML =
       '<div class="np-sheet" role="document">'
-      + '<div class="np-head"><div class="np-title">' + esc(T_SELECT_NODE) + '</div>'
+      + '<div class="np-head"><div class="np-title">' + esc(T_SELECT_NODE()) + '</div>'
       + '<button class="np-x" data-np-close aria-label="close">✕</button></div>'
       + '<div class="np-searchbar"><span class="np-ic">🔍</span>'
-      + '<input id="np-search" type="search" placeholder="' + esc(T_SEARCH_NODE) + '" value="' + esc(panel.q) + '"></div>'
+      + '<input id="np-search" type="search" placeholder="' + esc(T_SEARCH_NODE()) + '" value="' + esc(panel.q) + '"></div>'
       + '<div class="np-list">' + body + '</div>'
       + '<div class="np-foot">'
       + '<button class="btn ghost np-test" data-np-test' + (busy ? ' disabled' : '') + '>'
-      + (busy ? t('proxy.testingAll') : esc(T_TEST_GROUP_NODES)) + '</button>'
+      + (busy ? t('proxy.testingAll') : esc(T_TEST_GROUP_NODES())) + '</button>'
       + '</div>'
       + '</div>';
 

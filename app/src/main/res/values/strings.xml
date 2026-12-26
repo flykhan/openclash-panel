@@ -1,4 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  原生侧（通知 / 磁贴 / 小组件）的文案，全部走资源，不要再写死在 Kotlin 里。
+  英文见 res/values-en/strings.xml，小组件文案见 res/values/widget_strings.xml
+  和 res/values-en/widget_strings.xml。
+-->
 <resources>
     <string name="app_name">OC 面板</string>
+
+    <!-- ============ 通知 ============ -->
+    <!-- 通知渠道名 / 描述：系统在「通知设置」里展示 -->
+    <string name="notif_channel_name">节点状态</string>
+    <string name="notif_channel_desc">显示当前节点与实时网速</string>
+
+    <!-- 通知标题与正文 -->
+    <string name="notif_title">OC 面板</string>
+    <string name="notif_no_node">未获取到节点</string>
+    <string name="notif_current_node">当前节点：%1$s</string>
+
+    <!-- 「切换 / 测速」动作的结果，用在 BigTextStyle 的正文里 -->
+    <string name="notif_switched">已切换到：%1$s</string>
+    <string name="notif_switch_failed">切换失败，检查面板是否可达</string>
+    <string name="notif_speedtest_running">测速中…</string>
+    <string name="notif_speedtest_done">延迟：%1$dms</string>
+    <string name="notif_speedtest_failed">测速失败</string>
+    <string name="notif_connected_waiting">已连接，等待流量数据…</string>
+
+    <!-- 故障自愈：短句进 BigTextStyle，长句进正文（NodeStatus.notice） -->
+    <string name="notif_auto_switched">已自动切换：%1$s → %2$s</string>
+    <string name="notif_failover_switched">节点 %1$s 不可用，已切到 %2$s</string>
+    <string name="notif_auto_switch_gave_up">自动切换已放弃</string>
+    <string name="notif_failover_gave_up">节点 %1$s 不可用，备用节点也不可用，请手动切换</string>
+
+    <!-- dataSync 前台服务累计到系统时限（Android 15+ 为 6 小时）被收走时的提示 -->
+    <string name="notif_timeout">后台服务已达系统时限，自动停止</string>
+
+    <!-- 通知按钮：系统只显示很短的一行，别写长 -->
+    <string name="action_switch">切换</string>
+    <string name="action_speedtest">测速</string>
+    <string name="action_stop">停止</string>
+
+    <!-- ============ 快捷设置磁贴 ============ -->
+    <string name="tile_label">切换节点</string>
+    <string name="tile_state_unconfigured">未配置</string>
+    <string name="tile_state_no_favorites">未收藏节点</string>
+    <string name="tile_state_unreachable">连不上内核</string>
+    <string name="tile_state_not_in_group">收藏节点不在组内</string>
+    <string name="tile_switch_failed">切换失败</string>
+    <!-- 读屏用：磁贴名 + 副标题（中文用全角逗号） -->
+    <string name="tile_subtitle_format">%1$s，%2$s</string>
 </resources>
