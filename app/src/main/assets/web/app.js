@@ -311,6 +311,644 @@
     return apiDirect(path, options);
   }
 
+  /* ---------- 策略组 / 节点：全 App 共享的一份数据 ----------
+   *
+   * 为什么在 app.js 而不在 page-proxy.js：
+   *   1. 顶栏节点条要在四个 tab 下都显示，不能依赖代理页的生命周期
+   *      （代理页 destroy() 会把 proxies 清空 —— 那时候节点条不能跟着没）。
+   *   2. 代理页和节点面板共用同一份 delays，否则同一个节点在两个地方
+   *      显示两个延迟值，用户会以为其中一个坏了（docs/DESIGN.md B.1 警告过）。
+   *   3. switchNode 搬上来之后，面板 / 代理页 / 以后的磁贴（F4）都调同一个入口。
+   *
+   * 数据分两层，故意不合并：
+   *   · 节点条这一层：proxies + proxiesAt，30 秒 TTL，跨页面切换存活。
+   *   · 代理页这一层：proxies 的同一个数组，但页面 destroy 时会要求清空，
+   *     避免下次进页面看到上一台路由器的组（见 resetSession）。
+   */
+  const TEST_URL = 'http://www.gstatic.com/generate_204';
+  const DELAY_TIMEOUT = 5000;   // mihomo 侧超时（API 参数）
+  const FETCH_TIMEOUT = 8000;   // 前端兜底超时
+  const CONCURRENCY = 5;        // 并发上限，别把 mihomo 打爆
+  const GROUPS_TTL = 30000;     // /proxies 缓存 30 秒（照 NodeNotification.groupsCached）
+  const DELAY_TTL = 30000;      // 延迟值可信期：30 秒内不重测
+
+  const OCData = {
+    proxies: [],        // [{name, type, now, all: []}]，过滤掉无 now / 无节点的组
+    proxiesAt: 0,       // 上次成功拉 /proxies 的时间
+    proxiesSig: '',     // 这份数据是哪台路由器（host|port）的
+    delays: {},         // 节点名 -> { ms, at } | { fail: true, msg, at }
+    testing: {},        // 节点名 -> true
+    testingGroups: {},  // 组名   -> true
+    testingAll: false,
+    epoch: 0,           // 会话重置后丢弃还在飞的回调
+  };
+
+  // 当前配置的身份。只取 host|port：密钥换了不影响缓存有效性，地址换了就必须重拉。
+  // 没配置时返回空串 —— 和「还没试过」的初始值一致。
+  function cfgSig() {
+    const c = cfg;
+    if (!c || !c.host) return '';
+    const port = (c.port === undefined || c.port === null) ? '' : c.port;
+    return String(c.host) + '|' + String(port);
+  }
+
+  // 并发队列：同时最多 limit 个任务在跑
+  function pool(tasks, limit) {
+    let idx = 0;
+    let active = 0;
+    return new Promise((resolve) => {
+      if (!tasks.length) { resolve(); return; }
+      const pump = () => {
+        while (active < limit && idx < tasks.length) {
+          const task = tasks[idx++];
+          active++;
+          Promise.resolve()
+            .then(task)
+            .catch(() => {})          // 单个失败不影响整批
+            .then(() => {
+              active--;
+              if (idx >= tasks.length && active === 0) resolve();
+              else pump();
+            });
+        }
+      };
+      pump();
+    });
+  }
+
+  // 给任意 promise 套一个前端超时
+  function withTimeout(promise, ms) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(t('proxy.errTimeout')));
+      }, ms);
+      Promise.resolve(promise).then(
+        (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); },
+        (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); }
+      );
+    });
+  }
+
+  // 延迟值 + 可信度。fresh=false 表示这份数据超过 DELAY_TTL，UI 上不该当实时值显示
+  function delayView(name) {
+    if (OCData.testing[name]) return { text: '···', color: 'var(--muted)', fresh: false, state: 'testing' };
+    const d = OCData.delays[name];
+    if (!d) return { text: '—', color: '', fresh: false, state: 'none' };
+    if (d.fail || typeof d.ms !== 'number') {
+      return { text: t('proxy.timeout'), color: 'var(--muted)', fresh: true, state: 'fail' };
+    }
+    const ms = d.ms;
+    const color = ms < 100 ? 'var(--green)' : (ms < 300 ? 'var(--amber)' : 'var(--red)');
+    const fresh = (Date.now() - (d.at || 0)) < DELAY_TTL;
+    return { text: ms + 'ms', color: color, fresh: fresh, state: 'ok' };
+  }
+
+  async function fetchDelay(name) {
+    const path = '/proxies/' + encodeURIComponent(name) + '/delay'
+      + '?url=' + encodeURIComponent(TEST_URL)
+      + '&timeout=' + DELAY_TIMEOUT;
+    const data = await withTimeout(api(path), FETCH_TIMEOUT);
+    // 成功 {"delay":123}；失败 {"message":"..."}（HTTP 可能仍是 200）
+    if (data && typeof data.delay === 'number' && isFinite(data.delay)) {
+      return { ms: data.delay, at: Date.now() };
+    }
+    return { fail: true, msg: (data && data.message) || t('proxy.errNoDelay'), at: Date.now() };
+  }
+
+  // 面板的延迟重绘做节流：自动测速一次会回来几十个结果，每个都整面板重绘
+  // 会让列表抖动、还可能抢掉搜索框的焦点（见 schedulePanelRender）。
+  let panelRenderTimer = null;
+  function schedulePanelRender() {
+    if (!panel.open || panelRenderTimer) return;
+    panelRenderTimer = setTimeout(function () {
+      panelRenderTimer = null;
+      if (panel.open) renderPanel();
+    }, 160);
+  }
+
+  // 只更新某个节点的延迟显示（代理页的行 + 节点条），避免整页重渲染
+  function paintDelay(name) {
+    const v = delayView(name);
+    const nodes = document.querySelectorAll('.delay');
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.getAttribute('data-delay-for') !== name) continue;
+      el.textContent = v.text;
+      el.style.color = v.color || '';
+    }
+    renderNodeBar();
+    schedulePanelRender();
+  }
+
+  async function testNode(name) {
+    if (!name) return;
+    const ep = OCData.epoch;
+    OCData.testing[name] = true;
+    paintDelay(name);
+    let res;
+    try {
+      res = await fetchDelay(name);
+    } catch (e) {
+      res = { fail: true, msg: (e && e.message) || t('proxy.errRequestFailed'), at: Date.now() };
+    }
+    if (ep !== OCData.epoch) return;   // 会话已重置，丢弃结果
+    OCData.testing[name] = false;
+    OCData.delays[name] = res;
+    paintDelay(name);
+  }
+
+  function testNodes(names) {
+    const seen = {};
+    const list = [];
+    (names || []).forEach(function (n) {
+      if (!n || seen[n] || OCData.testing[n]) return;
+      seen[n] = true;
+      list.push(n);
+    });
+    if (!list.length) return Promise.resolve();
+    list.forEach(function (n) { OCData.testing[n] = true; paintDelay(n); });
+    return pool(list.map(function (n) { return function () { return testNode(n); }; }), CONCURRENCY)
+      .then(function () { renderNodeBar(); });
+  }
+
+  // 整组测速（代理页的 ⚡ 和面板的「测」按钮都走这里）
+  // force=true 表示无视 30 秒新鲜度，全部重测
+  async function testGroupNodes(group, force) {
+    const g = findGroup(group);
+    if (!g) return;
+    if (OCData.testingGroups[group]) return;
+    let names = g.all.slice();
+    if (!force) {
+      const now = Date.now();
+      names = names.filter(function (n) {
+        const d = OCData.delays[n];
+        return !d || (now - (d.at || 0)) >= DELAY_TTL;
+      });
+    }
+    if (!names.length) return;
+    OCData.testingGroups[group] = true;
+    paintGroupBtn(group);
+    try {
+      await testNodes(names);
+    } finally {
+      OCData.testingGroups[group] = false;
+      paintGroupBtn(group);
+    }
+  }
+
+  // 代理页「全部测速」
+  async function testAllNodes() {
+    if (OCData.testingAll) return;
+    OCData.testingAll = true;
+    paintAllBtn();
+    const names = [];
+    OCData.proxies.forEach(function (g) { g.all.forEach(function (n) { names.push(n); }); });
+    try {
+      await testNodes(names);
+    } finally {
+      OCData.testingAll = false;
+      paintAllBtn();
+    }
+  }
+
+  // 整组重测后刷新代理页的按钮态（页面上没有对应元素时是空操作）
+  function paintGroupBtn(group) {
+    const busy = !!OCData.testingGroups[group];
+    document.querySelectorAll('.group-test').forEach(function (el) {
+      if (el.getAttribute('data-group-test') !== group) return;
+      el.textContent = busy ? '···' : '⚡';
+      el.style.opacity = busy ? '.5' : '.8';
+    });
+  }
+
+  function paintAllBtn() {
+    const btn = document.querySelector('[data-act="test-all"]');
+    if (!btn) return;
+    btn.textContent = OCData.testingAll ? t('proxy.testingAll') : t('proxy.testAll');
+    btn.disabled = OCData.testingAll;
+  }
+
+  function findGroup(name) {
+    for (let i = 0; i < OCData.proxies.length; i++) {
+      if (OCData.proxies[i].name === name) return OCData.proxies[i];
+    }
+    return null;
+  }
+
+  // 主策略组：面板只显示这一个组（和 tile / 通知 / 小组件保持一致）
+  // 优先选「当前节点所在且节点数最多」的组 —— 订阅里第一个组常常是
+  // 「📺 流媒体」这类引用组，节点数少且不是用户想切的那个。
+  function primaryGroup() {
+    let best = null;
+    OCData.proxies.forEach(function (g) {
+      if (!g.all || !g.all.length) return;
+      if (g.now && g.all.indexOf(g.now) !== -1) {
+        if (!best || g.all.length > best.all.length) best = g;
+      }
+    });
+    if (best) return best;
+    return OCData.proxies.length ? OCData.proxies[0] : null;
+  }
+
+  // 当前节点（节点条显示的就是它）
+  function currentGroup() { return primaryGroup(); }
+  function currentNode() {
+    const g = currentGroup();
+    return g ? (g.now || '') : '';
+  }
+
+  // 拉 /proxies。force=true 无视 30 秒缓存（面板打开、代理页刷新、切完节点）。
+  // 失败时把错误抛给调用方 —— 代理页要弹 toast，节点条只要静默留着旧值。
+  async function loadProxies(force) {
+    const sig = cfgSig();
+    if (!sig) { OCData.proxies = []; OCData.proxiesAt = 0; return []; }
+    if (sig !== OCData.proxiesSig) {
+      // 换了路由器：上一台的组、节点、延迟全部作废，否则会显示另一台机器的节点名
+      OCData.delays = {};
+      OCData.testing = {};
+      OCData.testingGroups = {};
+      OCData.testingAll = false;
+      OCData.epoch++;
+      OCData.proxies = [];
+      OCData.proxiesAt = 0;
+      OCData.proxiesSig = sig;
+    }
+    if (!force && OCData.proxies.length && (Date.now() - OCData.proxiesAt) < GROUPS_TTL) {
+      return OCData.proxies;
+    }
+    const data = await api('/proxies');
+    const all = (data && data.proxies) || {};
+    OCData.proxies = Object.keys(all)
+      .map(function (name) {
+        return { name: name, type: all[name].type, now: all[name].now, all: all[name].all || [] };
+      })
+      .filter(function (g) { return g.now !== undefined && g.all.length > 0; });
+    OCData.proxiesAt = Date.now();
+    return OCData.proxies;
+  }
+
+  // 会话重置：代理页 destroy / 下拉刷新时调。
+  // 只清「这一页的会话状态」，不清节点条的 30 秒缓存 —— 否则切一次 tab
+  // 节点条就空了（那是 P4 的另一个版本：状态条不如原来可靠）。
+  function resetSession() {
+    OCData.delays = {};
+    OCData.testing = {};
+    OCData.testingGroups = {};
+    OCData.testingAll = false;
+    OCData.epoch++;
+  }
+
+  /* ---------- 切节点（唯一入口） ---------- */
+  // 从 page-proxy.js 提到这里，让面板 / 代理页 / 以后的磁贴（F4）共用。
+  // opts.onSwitch(group, node, state, msg) 让调用方做自己的行内反馈 ——
+  // 代理页要播「切换中 → 已生效 ✓」的动画（paintSwitch / fadeSwitch），
+  // 面板只需要关掉自己，所以反馈交给调用方，这里只负责「切」和「切完通知谁」。
+  let switchTimer = null;
+  function clearSwitchTimer() {
+    if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
+  }
+
+  function switchNode(group, node, opts) {
+    opts = opts || {};
+    if (!group || !node) return Promise.resolve(false);   // 静默跳过
+    const ep = OCData.epoch;
+    if (opts.onSwitch) {
+      try { opts.onSwitch(group, node, 'switching'); } catch (e) { /* 反馈失败不该阻断切换 */ }
+    }
+    return api('/proxies/' + encodeURIComponent(group), {
+      method: 'PUT',
+      body: { name: node },
+    }).then(function () {
+      if (ep !== OCData.epoch) return false;   // 期间换了路由器 / 页面已销毁
+      const g = findGroup(group);
+      if (g) g.now = node;
+      // 旧节点的延迟值仍然有效（同一台机器上测的），不清
+      renderNodeBar();
+      if (panel.open) renderPanel();
+      if (opts.onSwitch) {
+        try { opts.onSwitch(group, node, 'switched', t('proxy.switched')); } catch (e) { /* ignore */ }
+      }
+      if (opts.onSuccess) {
+        try { opts.onSuccess(group, node); } catch (e) { /* ignore */ }
+      }
+      if (opts.reloadMs) {
+        clearSwitchTimer();
+        switchTimer = setTimeout(function () {
+          switchTimer = null;
+          // 强制重拉：代理页的 reload 会走 load()，force 之后 /proxies 的 now 一定是最新的
+          render();
+        }, opts.reloadMs);
+      }
+      return true;
+    }, function (e) {
+      if (ep !== OCData.epoch) return false;
+      if (opts.onSwitch) {
+        try { opts.onSwitch(group, node, 'failed', t('proxy.switchFailedBadge')); } catch (err) { /* ignore */ }
+      }
+      toast(t('common.switchFailed', (e && e.message) || t('common.unknownError')), 3000);
+      if (opts.onFail) {
+        try { opts.onFail(group, node, e); } catch (err) { /* ignore */ }
+      }
+      if (opts.reloadMs) {
+        clearSwitchTimer();
+        switchTimer = setTimeout(function () {
+          switchTimer = null;
+          // 失败也要重渲染一次，把「当前节点」拉回服务端的真实状态
+          render();
+        }, opts.reloadMs);
+      }
+      return false;
+    });
+  }
+
+  /* ---------- 顶栏节点条 ---------- */
+  // 结构：整条是一个 <button>（44dp 点击区，键盘 / 无障碍都能用），
+  // 里面左侧是当前节点名（带 emoji，超长省略号），右侧是延迟 + 下拉箭头。
+  // 点它拉起节点面板 —— 这是「2 步切节点」的第 2 步。
+  function renderNodeBar() {
+    const el = document.getElementById('node-bar');
+    if (!el) return;
+    const g = currentGroup();
+    const name = currentNode();
+    if (!g || !name) {
+      // 没配置 / 没拿到策略组：说清是哪种，不装绿点（P4：绿点只表示「配过地址」）
+      el.classList.remove('ready');
+      el.innerHTML = '<span class="nb-name">' + esc(t('common.noRouter')) + '</span>'
+        + '<span class="nb-chev">▾</span>';
+      return;
+    }
+    const v = delayView(name);
+    // 节点条只显示新鲜值：30 秒外的延迟是「可能已经不准的」，
+    // 显示成「—」比显示一个过期数字诚实（DESIGN B.2 的「数据要给口径」）。
+    const delayText = (v.state === 'ok' && v.fresh) ? v.text : (v.state === 'testing' ? v.text : '—');
+    const color = (v.state === 'ok' && v.fresh) ? v.color : '';
+    el.classList.add('ready');
+    el.innerHTML =
+      '<span class="nb-name">' + esc(name) + '</span>'
+      + '<span class="nb-delay" style="color:' + (color || '') + '">' + delayText + '</span>'
+      + '<span class="nb-chev">▾</span>';
+  }
+
+  // 节点条背后的数据：30 秒缓存，失败静默（顶栏不该弹 toast）
+  function refreshNodeBar() {
+    if (!cfg) { renderNodeBar(); return Promise.resolve(); }
+    return loadProxies(false).then(renderNodeBar, function () { renderNodeBar(); });
+  }
+
+  /* ---------- 节点选择面板 ---------- */
+  // 挂在 #app 外面（body 下）：render() 只重建 #app，面板不会被冲掉
+  // （和 onboarding.js 同一个做法）。语言 / 主题切换时自己监听，自己重绘。
+  const panel = {
+    el: null,       // 遮罩（固定定位，铺满屏幕）
+    sheet: null,    // 底部升起的面板本体
+    open: false,
+    q: '',          // 搜索词
+    lastFocus: null,
+  };
+
+  // TODO(i18n)：以下四条文案在 i18n.js 里没有对应 key（缺 proxy.selectNode /
+  // proxy.searchNode / proxy.favorites / proxy.testGroupNodes）。按约定不自己加
+  // i18n.js（另一个 agent 正在改），先硬编码中文，等 key 补齐后替换。
+  const T_SELECT_NODE = '选择节点';
+  const T_SEARCH_NODE = '搜索节点…';
+  const T_FAVORITES = '收藏';
+  const T_TEST_GROUP_NODES = '测';
+
+  function panelMount() {
+    if (panel.el) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'node-panel';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    document.body.appendChild(wrap);
+    panel.el = wrap;
+    // 点遮罩关闭（点面板本体不关：事件在 sheet 上 stopPropagation）
+    wrap.addEventListener('click', function () { closePanel(); });
+  }
+
+  function openPanel() {
+    panelMount();
+    panel.open = true;
+    panel.q = '';
+    panel.lastFocus = document.activeElement;
+    renderPanel();
+    lockScroll();
+    const input = document.getElementById('np-search');
+    if (input) { try { input.focus(); } catch (e) { /* ignore */ } }
+    // 数据 + 自动测速都在 promise 里跑，不阻塞打开动画
+    loadProxies(true).then(function () {
+      renderPanel();
+      // 面板打开时自动测当前组：并发 5、超时 5 秒，30 秒内测过的跳过
+      return testGroupNodes(primaryGroup() && primaryGroup().name, false);
+    }).catch(function () { renderPanel(); });
+  }
+
+  function closePanel() {
+    if (!panel.open) return;
+    panel.open = false;
+    // 取消还在排队的延迟重绘，否则面板关掉之后它还会再渲染一次（白跑一趟）
+    if (panelRenderTimer) { clearTimeout(panelRenderTimer); panelRenderTimer = null; }
+    unlockScroll();
+    if (panel.el && panel.el.parentNode) panel.el.parentNode.removeChild(panel.el);
+    panel.el = null;
+    panel.sheet = null;
+    const back = panel.lastFocus;
+    panel.lastFocus = null;
+    if (back && back.focus) { try { back.focus(); } catch (e) { /* ignore */ } }
+  }
+
+  // 面板自己锁滚动：不共用 onboarding 的 LOCK_ATTR —— 引导层和面板同时开时
+  // 解锁会把对方的锁一起解掉。这里只记自己锁没锁。
+  function lockScroll() {
+    if (panel.scrollLocked) return;
+    panel.scrollLocked = true;
+    // 记住原值再还原：直接清成 '' 会把别人（onboarding 的引导层）设的
+    // overflow 一起抹掉。这里和 onboarding.js 的 lockScroll 是同一套思路。
+    panel.prevOverflow = [];
+    [document.documentElement, document.body].forEach(function (el) {
+      if (!el) return;
+      panel.prevOverflow.push([el, el.style.overflow]);
+      el.style.overflow = 'hidden';
+    });
+  }
+  function unlockScroll() {
+    if (!panel.scrollLocked) return;
+    panel.scrollLocked = false;
+    (panel.prevOverflow || []).forEach(function (pair) {
+      pair[0].style.overflow = pair[1];
+    });
+    panel.prevOverflow = null;
+  }
+
+  function npNodeRow(name, group) {
+    const v = delayView(name);
+    const sel = group.now === name;
+    return '<div class="np-node' + (sel ? ' sel' : '') + '" data-np-node="' + esc(name) + '">'
+      + '<span class="np-nm">' + esc(name) + '</span>'
+      + '<span class="np-delay" style="color:' + (v.color || '') + '">' + v.text + '</span>'
+      + '<span class="np-fav" data-np-fav="' + esc(name) + '" data-np-group="' + esc(group.name) + '">'
+      + (isFav(name) ? '★' : '☆') + '</span>'
+      + (sel ? '<span class="np-tick">✓</span>' : '')
+      + '</div>';
+  }
+
+  function npSection(title, rows) {
+    if (!rows.length) return '';
+    return '<div class="np-sec"><div class="np-sec-t">' + esc(title) + '</div>' + rows.join('') + '</div>';
+  }
+
+  // 列表 HTML：收藏置顶（仅无搜索词时）+ 其余节点，搜索词过滤节点名。
+  // renderPanel 和搜索框的 input 事件共用这一份 —— 两份逻辑一定会走偏。
+  function npListHtml() {
+    const g = currentGroup();
+    if (!g) {
+      return '<div class="np-empty">' + esc(cfg ? t('proxy.noGroups') : t('common.noRouter')) + '</div>';
+    }
+    const q = panel.q.trim().toLowerCase();
+    const names = q ? g.all.filter(function (n) { return n.toLowerCase().indexOf(q) !== -1; }) : g.all;
+    const favs = q ? [] : favorites().filter(function (n) { return names.indexOf(n) !== -1; });
+    const rest = names.filter(function (n) { return favs.indexOf(n) === -1; });
+    let html = '';
+    if (favs.length) html += npSection(T_FAVORITES, favs.map(function (n) { return npNodeRow(n, g); }));
+    html += npSection(T_SELECT_NODE + ' (' + names.length + ')',
+      rest.map(function (n) { return npNodeRow(n, g); }));
+    return names.length ? html : '<div class="np-empty">' + esc(t('common.empty')) + '</div>';
+  }
+
+  function renderPanel() {
+    if (!panel.el) return;
+    // 重绘前记住搜索框的焦点和光标：自动测速回来时面板会重绘好几次，
+    // 不记住就会「打一半字，输入框失焦」（这是这类底部面板最常见的坑）。
+    const active = document.activeElement;
+    const wasSearch = !!(active && active.id === 'np-search');
+    const caret = wasSearch ? active.selectionStart : null;
+    const g = currentGroup();
+    const busy = !!(g && OCData.testingGroups[g.name]);
+    const body = npListHtml();
+
+    panel.el.innerHTML =
+      '<div class="np-sheet" role="document">'
+      + '<div class="np-head"><div class="np-title">' + esc(T_SELECT_NODE) + '</div>'
+      + '<button class="np-x" data-np-close aria-label="close">✕</button></div>'
+      + '<div class="np-searchbar"><span class="np-ic">🔍</span>'
+      + '<input id="np-search" type="search" placeholder="' + esc(T_SEARCH_NODE) + '" value="' + esc(panel.q) + '"></div>'
+      + '<div class="np-list">' + body + '</div>'
+      + '<div class="np-foot">'
+      + '<button class="btn ghost np-test" data-np-test' + (busy ? ' disabled' : '') + '>'
+      + (busy ? t('proxy.testingAll') : esc(T_TEST_GROUP_NODES)) + '</button>'
+      + '</div>'
+      + '</div>';
+
+    panel.sheet = panel.el.querySelector('.np-sheet');
+    bindPanel();
+
+    if (wasSearch) {
+      const input = panel.el.querySelector('#np-search');
+      if (input) {
+        try {
+          input.focus();
+          if (caret !== null && caret <= input.value.length) input.setSelectionRange(caret, caret);
+        } catch (e) { /* 老 WebView 上 setSelectionRange 可能抛，忽略 */ }
+      }
+    }
+  }
+
+  function bindPanel() {
+    if (!panel.sheet) return;
+    // 面板本体上的点击不要冒到遮罩上（否则点列表空白处就关了）
+    panel.sheet.addEventListener('click', function (ev) { ev.stopPropagation(); });
+
+    const x = panel.sheet.querySelector('[data-np-close]');
+    if (x) x.addEventListener('click', function () { closePanel(); });
+
+    const test = panel.sheet.querySelector('[data-np-test]');
+    if (test) {
+      test.addEventListener('click', function () {
+        const g = currentGroup();
+        if (g) testGroupNodes(g.name, true).then(function () { if (panel.open) renderPanel(); });
+      });
+    }
+
+    const input = panel.sheet.querySelector('#np-search');
+    if (input) {
+      input.addEventListener('input', function () {
+        panel.q = input.value;
+        // 只重渲染列表，不重建输入框（否则每敲一个字就失焦）
+        const list = panel.sheet.querySelector('.np-list');
+        if (list) list.innerHTML = npListHtml();
+        // 「测」按钮的可用态跟着当前组走（搜索不改变组，但列表重建后要重新读一次）
+        const btn = panel.sheet.querySelector('[data-np-test]');
+        const g = currentGroup();
+        if (btn && g) btn.disabled = !!OCData.testingGroups[g.name];
+        bindPanelRows();
+      });
+    }
+
+    bindPanelRows();
+  }
+
+  // 节点行 / 收藏星：每次重渲染列表后都要重新绑（不用事件委托，和 page-proxy 一致）
+  function bindPanelRows() {
+    if (!panel.sheet) return;
+    panel.sheet.querySelectorAll('[data-np-node]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        const node = el.getAttribute('data-np-node');
+        const g = currentGroup();
+        if (!g || !node) return;
+        closePanel();
+        switchNode(g.name, node, {
+          // 面板已经关了，行内动画没人看；交给代理页自己的 paint 就行
+          onSuccess: function () { renderNodeBar(); },
+        });
+      });
+    });
+    panel.sheet.querySelectorAll('[data-np-fav]').forEach(function (el) {
+      el.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        toggleFav(el.getAttribute('data-np-fav')).then(function () { if (panel.open) renderPanel(); });
+      });
+    });
+  }
+
+  // 收藏：存在当前路由器的 profile.favorites 里，Tile 和小组件也读这个。
+  // 代理页原来有一份私有实现，搬到 app.js 让面板也能用（同一份数据）。
+  function favorites() {
+    const r = activeRouter();
+    return (r && r.favorites) || [];
+  }
+
+  function isFav(name) {
+    return favorites().indexOf(name) !== -1;
+  }
+
+  function paintFav(name) {
+    // 两处星标都要跟着变：代理页的 .fav[data-fav] 和节点面板的 .np-fav[data-np-fav]
+    document.querySelectorAll('.fav[data-fav], .np-fav[data-np-fav]').forEach(function (el) {
+      const key = el.getAttribute('data-fav') || el.getAttribute('data-np-fav');
+      if (key !== name) return;
+      const on = isFav(name);
+      el.textContent = on ? '★' : '☆';
+      el.style.color = on ? 'var(--amber)' : 'var(--muted)';
+      el.title = on ? t('proxy.unfavorite') : t('proxy.favorite');
+    });
+  }
+
+  function toggleFav(name) {
+    const r = activeRouter();
+    if (!r) { toast(t('proxy.needRouter')); return Promise.resolve(); }
+    return bridgeCall('toggleFavorite', { profileId: r.id, node: name }).then(function () {
+      return refreshRouters();
+    }).then(function () {
+      paintFav(name);
+      toast(isFav(name) ? t('proxy.favorited') : t('proxy.unfavorited'));
+    }, function (e) {
+      toast(t('proxy.favFailed', (e && e.message) || t('common.unknownError')));
+    });
+  }
+
   /* ---------- WebSocket ---------- */
   // 已知限制（本期接受）：mihomo 的 /logs 和 /traffic 是 WebSocket，token 只能
   // 拼在 URL 上 —— mihomo 不支持在 WS 握手请求头里带 Authorization。所以密钥
@@ -670,9 +1308,9 @@
     app.innerHTML = `
       <header>
         <h1>${esc(t('app.title'))}</h1>
-        <div class="status">
-          <span class="dot ${cfg ? 'on' : 'off'}"></span>${cfg ? esc(cfg.host) : esc(t('status.notConfigured'))}
-        </div>
+        <button id="node-bar" type="button" aria-haspopup="dialog">
+          <span class="nb-name">${esc(t('common.loading'))}</span><span class="nb-chev">▾</span>
+        </button>
       </header>
       <div id="pull-indicator">
         <div class="pull-arrow">↓</div>
@@ -686,6 +1324,17 @@
         ${navBtn('settings', '⚙', t('nav.settings'))}
       </nav>
     `;
+
+    // 节点条：点整条拉起节点面板。内联 onclick 在部分 ROM 的 WebView 上更可靠
+    // （和 navBtn 同一个理由），所以这里不用 addEventListener。
+    const bar = $('#node-bar');
+    if (bar) {
+      bar.onclick = function () {
+        if (panel.open) closePanel();
+        else openPanel();
+      };
+    }
+    renderNodeBar();
 
     // 页面没导出 refresh() 时挂一个兜底：重跑 bind()，有自动拉取的页面会重新拉数据
     if (currentPage && typeof currentPage.refresh !== 'function') {
@@ -825,6 +1474,30 @@
     activeRouterId: function () { return activeRouterId; },
     activeRouter: activeRouter,
     refresh: function () { return triggerRefresh(); },
+    /* ---- F2 节点条 / 节点面板 / 共享的节点数据 ---- */
+    // 切节点唯一入口。opts: { onSwitch, onSuccess, onFail, reloadMs }
+    switchNode: switchNode,
+    // 代理页 destroy / 下拉刷新时调：别让切节点后那个延迟 reload 打到下一个页面
+    cancelSwitchReload: clearSwitchTimer,
+    // 节点数据（代理页和面板共用同一份，不要各自再存一份）
+    nodeData: OCData,
+    loadProxies: loadProxies,
+    resetSession: resetSession,
+    findGroup: findGroup,
+    primaryGroup: primaryGroup,
+    currentGroup: currentGroup,
+    currentNode: currentNode,
+    delayView: delayView,
+    testNode: testNode,
+    testNodes: testNodes,
+    testGroupNodes: testGroupNodes,
+    testAllNodes: testAllNodes,
+    favorites: favorites,
+    isFav: isFav,
+    toggleFav: toggleFav,
+    openNodePanel: openPanel,
+    closeNodePanel: closePanel,
+    refreshNodeBar: refreshNodeBar,
   };
 
   /* ---------- 语言切换 ---------- */
@@ -833,11 +1506,53 @@
   // 注意：重绘会丢掉当前页表单里没保存的输入（和 reload() 的既有行为一致）。
   window.addEventListener('oc:langchange', function () {
     render();
+    // 面板挂在 #app 外，整页重绘碰不到它，得自己重绘（否则切了语言面板还是中文）
+    if (panel.open) renderPanel();
   });
+
+  /* ---------- 主题切换 ---------- */
+  // 主题颜色全是 CSS 变量，面板的颜色不用重算（样式自动跟着变）。
+  // 但延迟数字的颜色是内联写在 style 属性里的（renderNodeBar / npNodeRow），
+  // 主题换了要重新读一次变量 —— 只重绘这两处，不动用户正在填的表单。
+  const THEME_ATTR = 'data-theme';
+  let themeObserver = null;
+  function watchTheme() {
+    if (themeObserver || !window.MutationObserver) return;
+    themeObserver = new MutationObserver(function (muts) {
+      for (let i = 0; i < muts.length; i++) {
+        if (muts[i].attributeName !== THEME_ATTR) continue;
+        renderNodeBar();
+        if (panel.open) renderPanel();
+        return;
+      }
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: [THEME_ATTR] });
+  }
 
   /* ---------- 启动 ---------- */
   bindPull();
+  watchTheme();
+  // 先渲染（顶栏先出现，别让首屏空着），再异步补节点条数据：
+  // 节点条自己会在数据到达后重绘，不阻塞首帧。
   refreshRouters().then(render);
+  refreshNodeBar();
+  // 截图/联调用：?_p=1 自动打开节点面板，?_s=关键词 顺便填搜索框。
+  // 只读 URL，不写任何状态，线上带不带这个参数都一样（没有参数就是空操作）。
+  try {
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('_p')) setTimeout(function () {
+      openPanel();
+      const kw = qs.get('_s');
+      if (kw) {
+        const input = document.getElementById('np-search');
+        if (input) {
+          input.value = kw;
+          panel.q = kw;
+          input.dispatchEvent(new Event('input'));
+        }
+      }
+    }, 900);
+  } catch (e) { /* 老 WebView 没有 URLSearchParams 就跳过 */ }
   if (view === 'proxy' && currentPage && typeof currentPage.bind === 'function') {
     // PageProxy 在 bind 里自己拉数据
   }
