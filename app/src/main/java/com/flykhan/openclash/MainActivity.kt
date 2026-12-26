@@ -25,6 +25,7 @@ import androidx.webkit.WebViewAssetLoader
 import com.flykhan.openclash.SecureStore
 import com.flykhan.openclash.core.AppConfigStore
 import com.flykhan.openclash.core.ConfigCipher
+import com.flykhan.openclash.widget.WidgetRefresher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +82,13 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     // 页面加载完才能改 CSS 变量，所以取色注入放在这里
                     injectThemeColors()
+                    // 配置注入必须补这一次。onCreate 里那次 evaluateJavascript 经常
+                    // 赶在 app.js 定义 window.__ocInitConfig 之前执行 —— 脚本打在还没
+                    // 就绪的文档（about:blank）上会被直接丢弃。真机实测：onCreate 注入
+                    // 后 5 秒，前端 cfg 仍是 null，也就是说 v1.1 起「从 Keystore 恢复
+                    // 配置」从来没真正生效过。onPageFinished 时 app.js 已经跑完，这次
+                    // 才真的到得了前端。JS 侧按 host|port 去重，重复调用无害。
+                    loadSecureConfig()
                     // 调试注入只执行一次：执行完立刻清掉 extra，
                     // 否则页面 reload 后会再次触发 onPageFinished，造成死循环
                     val rawJs = intent?.getStringExtra("js")
@@ -165,8 +173,21 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             // 首次启动：把旧版单配置迁移成一台路由器
             runCatching { AppConfigStore.migrateLegacy(this@MainActivity) }
-            val cfg = AppConfigStore.load(this@MainActivity)
-            if (!AppConfigStore.isUsable(cfg)) return@launch
+            // 读取失败不能静默：以前这里没有 try，load 抛异常时协程直接死掉，
+            // 表现成「配置就是恢复不回来」，排查半天找不到原因。
+            val cfg = try {
+                AppConfigStore.load(this@MainActivity)
+            } catch (e: Exception) {
+                dbg("loadSecureConfig 读取失败: " + e)
+                return@launch
+            }
+            // 不打密钥，只打地址和可用性 —— 这一行是给「配置恢复没生效」排障用的
+            dbg("loadSecureConfig host=" + cfg.host + " port=" + cfg.port +
+                " usable=" + AppConfigStore.isUsable(cfg))
+            if (!AppConfigStore.isUsable(cfg)) {
+                dbg("loadSecureConfig 跳过：host/port 为空")
+                return@launch
+            }
             val json = JSONObject()
                 .put("host", cfg.host)
                 .put("port", cfg.port)
@@ -291,7 +312,11 @@ class MainActivity : AppCompatActivity() {
                         JSONObject().put("id", errId).put("ok", false)
                             .put("error", e.message ?: e.toString())
                     }
-                    dbg("bridge " + JSONObject(payload).optString("cmd") + " -> " + result.toString().take(300))
+                    // 只记命令名和成败，**不记回包正文**：listProfiles / saveProfile 的
+                    // 回包里带着 Dashboard Secret 和 SSH 密码。以前整包写进 debug.log，
+                    // 等于把密钥落到外部存储的明文文件里 —— .take(300) 根本不够，
+                    // 密钥就在最前面。要细节就临时把正文加回来，别提交。
+                    dbg("bridge " + bridgeCmdName(payload) + " ok=" + result.optBoolean("ok", true))
                     val json = result.toString()
                     mainHandler.post {
                         webView.evaluateJavascript("window.__ocBridgeReply && window.__ocBridgeReply($json)", null)
@@ -427,6 +452,48 @@ class MainActivity : AppCompatActivity() {
                 if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
                 else ok(JSONObject().put("profile", profileToJson(p)))
             }
+            /* ---------- 节点故障自愈（FailoverGuard） ---------- */
+
+            /**
+             * 开关「节点故障自愈」。
+             *
+             * 偏好一定落盘；服务在跑才顺手把守卫也启停掉。服务没跑时只回
+             * `running:false`，让前端提示「开启常驻通知后生效」—— 守卫跑在
+             * 常驻通知服务里，没有服务就没有守卫。
+             */
+            "setFailoverEnabled" -> {
+                val enabled = req.optBoolean("enabled", false)
+                com.flykhan.openclash.notify.FailoverPrefs.setEnabled(this, enabled)
+                val running = com.flykhan.openclash.notify.NodeMonitorService.isRunning
+                if (running) {
+                    try {
+                        startService(
+                            android.content.Intent(
+                                this,
+                                com.flykhan.openclash.notify.NodeMonitorService::class.java
+                            )
+                                .setAction(com.flykhan.openclash.notify.NodeNotification.ACTION_FAILOVER_CHANGED)
+                                .putExtra(
+                                    com.flykhan.openclash.notify.NodeNotification.EXTRA_FAILOVER_ENABLED,
+                                    enabled
+                                )
+                        )
+                    } catch (e: Exception) {
+                        dbg("setFailoverEnabled -> service failed: " + e)
+                    }
+                }
+                ok(JSONObject().put("enabled", enabled).put("running", running))
+            }
+
+            /** 设置页渲染开关状态用：开关值 + 服务在不在跑 + 收藏节点够不够 */
+            "getFailoverStatus" -> {
+                val p = AppConfigStore.activeProfile(this)
+                ok(JSONObject()
+                    .put("enabled", com.flykhan.openclash.notify.FailoverPrefs.isEnabled(this))
+                    .put("running", com.flykhan.openclash.notify.NodeMonitorService.isRunning)
+                    .put("favorites", p?.favorites?.count { it.isNotBlank() } ?: 0)
+                    .put("active", p?.displayName() ?: ""))
+            }
             /* ---------- Provider 抽象（多后端） ---------- */
 
             "providerCapabilities" -> {
@@ -473,6 +540,8 @@ class MainActivity : AppCompatActivity() {
                 else {
                     val done = p.switchNode(req.optString("group"), req.optString("node"))
                     p.close()
+                    // 切成功了就叫醒桌面小组件，别让用户等 30 分钟的轮询
+                    if (done) WidgetRefresher.refreshAll(this)
                     ok(JSONObject().put("switched", done))
                 }
             }
@@ -698,16 +767,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 给前端看的 profile 序列化。
+     *
+     * **不回传密钥**：只回 `hasSecret` / `hasSshPassword` 两个布尔值，告诉前端
+     * 「这台路由器存过密钥」。密钥本身留在 Keystore 里，前端要改密钥就得重新
+     * 输入，留空保存表示不修改。
+     *
+     * 以前这里回的是明文 `apiSecret` / `sshPassword`，等于把密钥铺进 WebView 的
+     * JS 内存和设置页的 DOM —— 页面里任何一段脚本（或一次 XSS）都能顺手拿走。
+     *
+     * 导出用的那份（[exportProfileToJson]）仍然带密钥，它是加密文件，密钥是
+     * 用户自己设的导出密码解出来的。
+     */
     private fun profileToJson(p: SecureStore.RouterProfile): JSONObject =
         JSONObject()
             .put("id", p.id)
             .put("name", p.name)
             .put("host", p.host)
             .put("port", p.port)
-            .put("apiSecret", p.apiSecret)
+            .put("hasSecret", p.apiSecret.isNotBlank())
             .put("sshUser", p.sshUser)
             .put("sshPort", p.sshPort)
-            .put("sshPassword", p.sshPassword)
+            .put("hasSshPassword", p.sshPassword.isNotBlank())
             .put("backend", p.backend)
             .put("favorites", org.json.JSONArray(p.favorites))
             .put("displayName", p.displayName())
@@ -822,7 +904,25 @@ class MainActivity : AppCompatActivity() {
             .put("names", names)
     }
 
+    /** 从桥接请求里取命令名，只给日志用；解析失败返回空串，不影响主流程 */
+    private fun bridgeCmdName(payload: String): String =
+        try { JSONObject(payload).optString("cmd") } catch (_: Exception) { "" }
+
+    /**
+     * 调试日志，落在外部私有目录（/sdcard/Android/data/<pkg>/files/debug.log）。
+     *
+     * **只在 debug 包写**：这个路径用户用文件管理器就能拷走，release 包不该往那儿
+     * 写运行日志。而且日志内容曾经带着密钥（bridge 回包整包写盘），门禁加上之后
+     * 即使以后有人手滑打了敏感字段，release 也不会落盘。
+     *
+     * 为什么不用 `BuildConfig.DEBUG`：AGP 9 默认不生成 BuildConfig（本项目也没开
+     * `android.buildFeatures.buildConfig`），写了编译不过。`FLAG_DEBUGGABLE` 是等价
+     * 判断，而且反映的是「当前装着的这个包」本身。
+     */
     private fun dbg(msg: String) {
+        val debuggable =
+            (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable) return
         try {
             File(getExternalFilesDir(null), "debug.log").appendText("${System.currentTimeMillis()} $msg\n")
         } catch (_: Throwable) {}

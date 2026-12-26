@@ -270,6 +270,27 @@ class NodeMonitorService : Service() {
         }
     }
 
+    /**
+     * dataSync 前台服务的时限回调。
+     *
+     * Android 15+ 上 dataSync 类型的前台服务在 24 小时内累计最多跑 6 小时，
+     * 到点系统会调 onTimeout()。AOSP `Service` 里这两个方法的默认实现是**空方法体**，
+     * KDoc 原文写着「如果没在 onTimeout 里 stopSelf()，系统会抛
+     * RemoteServiceException 把进程带走」。
+     *
+     * 不覆盖的后果：服务跑到 6 小时就崩，而且崩在系统回调里，现象是
+     * 「常驻通知用着用着就没了」「流量历史只有几行」—— 看不出和前台服务有关。
+     * 这里主动停掉：宁可让用户下次手动开，也不要把进程崩掉。
+     */
+    override fun onTimeout(startId: Int) {
+        stopSelf()
+    }
+
+    /** API 34 起带前台服务类型的版本，语义同上 */
+    override fun onTimeout(startId: Int, foregroundServiceType: Int) {
+        stopSelf()
+    }
+
     override fun onDestroy() {
         guard?.stop()
         guard = null
