@@ -14,6 +14,8 @@
   // i18n 取词。本文件在 index.html 里排在 app.js 之前加载，取词时 OCApp 可能还没出现，
   // 所以每次调用都现取；OCApp 没起来就退回 key 本身，界面不至于白屏。
   const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+  // 缺 key 时用中文兜底（本轮新加的 aria-label）
+  const tf = (k, fb, ...a) => (window.OCApp && window.OCApp.tf) ? window.OCApp.tf(k, fb, ...a) : fb;
 
   var LS_ONBOARDED = 'oc_onboarded';
   var LS_CFG = 'oc_cfg_v1';
@@ -27,6 +29,7 @@
   var timers = [];       // 本模块自己开的定时器，结束时统一清掉
   var observer = null;
   var highlighted = [];  // 正在高亮的输入框，结束时统一摘掉
+  var lastFocus = null;  // 打开引导层之前焦点在哪，关掉之后还回去
 
   /* ---------- 小工具 ---------- */
 
@@ -150,7 +153,9 @@
   function stepsHtml() {
     var dots = '';
     for (var i = 1; i <= 3; i++) dots += '<i class="' + (i === step ? 'on' : '') + '"></i>';
-    return '<div class="oc-step">' + t('onboarding.stepN', step, 3) + '</div><div class="oc-dots">' + dots + '</div>';
+    // 圆点是纯装饰：进度已经由「第 N 步，共 3 步」的文字说了，
+    // 再把三个点读成「项目符号」只是噪音。
+    return '<div class="oc-step">' + t('onboarding.stepN', step, 3) + '</div><div class="oc-dots" aria-hidden="true">' + dots + '</div>';
   }
 
   function cardHtml() {
@@ -183,12 +188,13 @@
     } else {
       body = '<div class="oc-title">' + t('onboarding.step3Title') + '</div>';
       if (state === 'testing') {
-        body += '<div class="oc-busy"><span class="sw-spin"></span>' + t('common.connecting') + '</div>';
+        body += '<div class="oc-busy" role="status" aria-live="polite"><span class="sw-spin" aria-hidden="true"></span>' + t('common.connecting') + '</div>';
       } else if (state === 'ok') {
-        body += '<div class="oc-ok">✅ ' + esc(stateMsg) + '</div>'
+        body += '<div class="oc-ok" role="status" aria-live="polite">✅ ' + esc(stateMsg) + '</div>'
           + '<div class="oc-body"><p>' + t('onboarding.doneHint') + '</p></div>';
       } else if (state === 'fail') {
-        body += '<div class="oc-err">' + t('onboarding.connFailed') + '</div>'
+        // 失败用 role="alert"（assertive）：这是「连接没通」，必须马上说出来
+        body += '<div class="oc-err" role="alert">' + t('onboarding.connFailed') + '</div>'
           + '<div class="oc-err-sub">' + esc(stateMsg) + '</div>';
       } else {
         body += '<div class="oc-body"><p>' + t('onboarding.testHint') + '</p></div>';
@@ -215,7 +221,9 @@
 
   function render() {
     if (!overlay) return;
-    var closeBtn = step === 1 ? '<button class="oc-x" data-oc="close" title="' + t('onboarding.skipAll') + '">✕</button>' : '';
+    // ✕ 只有字形，可读名称靠 aria-label（title 在触屏 / 读屏下不一定被念出来）
+    var closeBtn = step === 1 ? '<button type="button" class="oc-x" data-oc="close"'
+      + ' aria-label="' + esc(t('onboarding.skipAll')) + '" title="' + t('onboarding.skipAll') + '">✕</button>' : '';
     overlay.innerHTML = '<div class="oc-card">'
       + '<div class="oc-top">' + closeBtn + '</div>'
       + cardHtml()
@@ -238,9 +246,40 @@
       overlay.id = 'oc-onboard';
       document.body.appendChild(overlay);
       overlay.addEventListener('click', onOverlayClick);
+      // 引导层挡住整页，语义上是模态对话框：role + aria-modal 让读屏
+      // 知道「底下的内容现在碰不到」，焦点也困在卡片里（onKeydown）。
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', tf('onboarding.dialog', '首次使用引导'));
+      overlay.addEventListener('keydown', onKeydown);
     }
     lockScroll();
+    lastFocus = document.activeElement;
     render();
+    // 打开后把焦点挪进卡片：否则焦点还在底下的页面上，读屏用户不知道弹了东西
+    var first = overlay.querySelector('button');
+    if (first) { try { first.focus(); } catch (e) { /* ignore */ } }
+  }
+
+  // Esc 关闭 + Tab 焦点陷阱（和节点面板同一套）
+  function onKeydown(ev) {
+    if (ev.key === 'Escape' || ev.key === 'Esc') {
+      ev.preventDefault();
+      finish();
+      return;
+    }
+    if (ev.key !== 'Tab' || !overlay) return;
+    var f = overlay.querySelectorAll('button:not([disabled]), [href], input, [tabindex]:not([tabindex="-1"])');
+    if (!f.length) return;
+    var first = f[0];
+    var last = f[f.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
   }
 
   function hide() {
@@ -250,6 +289,12 @@
     if (overlay) {
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
       overlay = null;
+    }
+    // 焦点还给打开引导层之前的元素（通常是设置页的「重放引导」按钮）
+    var back = lastFocus;
+    lastFocus = null;
+    if (back && document.contains(back) && back.focus) {
+      try { back.focus(); } catch (e) { /* ignore */ }
     }
     step = 0;
     state = 'idle';

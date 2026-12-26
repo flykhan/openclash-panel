@@ -409,7 +409,7 @@
           </div>
           <div>
             <div class="hist-k">${t('history.download')}</div>
-            <div class="hist-v" style="color:#60a5fa">${formatBytes(s.download)}</div>
+            <div class="hist-v" style="color:var(--blue)">${formatBytes(s.download)}</div>
           </div>
         </div>
         <div class="hist-foot">${t('history.total')} ${formatBytes(s.upload + s.download)} · ${t('history.connRecords', s.samples)}</div>

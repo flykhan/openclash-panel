@@ -88,6 +88,18 @@
     return key;
   }
 
+  // 缺 key 时用中文兜底（本轮新加的 aria-label / 描述文案）
+  function tf(key, fallback) {
+    var args = Array.prototype.slice.call(arguments, 2);
+    var oc = ocApp();
+    if (oc && typeof oc.tf === 'function') {
+      try { return oc.tf.apply(null, [key, fallback].concat(args)); } catch (e) { /* 落到兜底 */ }
+    }
+    return String(fallback).replace(/\{(\d+)\}/g, function (m, i) {
+      return args[i] !== undefined ? String(args[i]) : m;
+    });
+  }
+
   function toast(msg, ms) {
     var oc = ocApp();
     if (oc && typeof oc.toast === 'function') {
@@ -185,9 +197,9 @@
   }
 
   function badge(text, on) {
-    var color = on ? '#22c55e' : '#8a8aa0';
-    var bg = on ? 'rgba(34,197,94,.12)' : 'rgba(255,255,255,.04)';
-    var bd = on ? 'rgba(34,197,94,.45)' : '#26263a';
+    var color = on ? 'var(--green)' : 'var(--muted)';
+    var bg = on ? 'var(--green-soft)' : 'var(--card-hi)';
+    var bd = on ? 'var(--green-border)' : 'var(--border)';
     return '<span style="font-size:11px;line-height:1.7;padding:2px 8px;border-radius:999px;' +
       'border:1px solid ' + bd + ';color:' + color + ';background:' + bg + '">' +
       esc(text) + '</span>';
@@ -928,6 +940,8 @@
     if (state.loading) bits.push(t('common.loading'));
     var sshToggle = hasSsh()
       ? '<button class="btn ghost" id="ps-ssh-toggle"' +
+          ' aria-expanded="' + (state.showSsh ? 'true' : 'false') + '"' +
+          ' aria-controls="ps-ssh-card"' +
           ' style="width:auto;margin:0;padding:9px 12px;font-size:13px;flex-shrink:0">' +
           (state.showSsh ? esc(t('sub.collapse')) : 'SSH') +
         '</button>'
@@ -952,18 +966,21 @@
     var c = cfg() || {};
     var canCancel = hasSsh();
     return '' +
-      '<div class="card">' +
+      '<div class="card" id="ps-ssh-card">' +
         '<div style="font-weight:600;font-size:15px">' +
           esc(canCancel ? t('sub.editSsh') : t('sub.needSsh')) +
         '</div>' +
-        '<div class="hint">' + esc(t('sub.sshWhy')) + '</div>' +
-        '<label>' + esc(t('sub.sshUser')) + '</label>' +
+        '<div class="hint" id="ps-ssh-why">' + esc(t('sub.sshWhy')) + '</div>' +
+        // label 用 for 指到控件：原来只挨着写，读屏读输入框时是「编辑框」，
+        // 不知道这个框是填用户名还是填密码。
+        '<label for="ps-ssh-user">' + esc(t('sub.sshUser')) + '</label>' +
         '<input id="ps-ssh-user" value="' + esc(c.sshUser || 'root') + '"' +
           ' autocapitalize="none" spellcheck="false" autocomplete="off">' +
-        '<label>' + esc(t('sub.sshPass')) + '</label>' +
+        '<label for="ps-ssh-pass">' + esc(t('sub.sshPass')) + '</label>' +
         '<input id="ps-ssh-pass" type="password" placeholder="' + esc(t('sub.sshPassPh')) + '"' +
+          ' aria-describedby="ps-ssh-why"' +
           ' autocapitalize="none" spellcheck="false" autocomplete="off">' +
-        '<label>' + esc(t('sub.sshPort')) + '</label>' +
+        '<label for="ps-ssh-port">' + esc(t('sub.sshPort')) + '</label>' +
         '<input id="ps-ssh-port" value="' + esc(c.sshPort || '22') + '"' +
           ' inputmode="numeric" autocapitalize="none" spellcheck="false">' +
         '<button class="btn" id="ps-ssh-save">' + esc(t('sub.saveAndRead')) + '</button>' +
@@ -974,14 +991,14 @@
   /* ---------- 订阅表单 ---------- */
 
   function field(label, id, value, ph) {
-    return '<label>' + esc(label) + '</label>' +
+    return '<label for="' + id + '">' + esc(label) + '</label>' +
       '<input id="' + id + '" value="' + esc(value) + '" placeholder="' + esc(ph) + '"' +
       ' autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off">';
   }
 
   function checkRow(id, text, on) {
     return '<label style="display:flex;align-items:center;gap:8px;font-size:13px;' +
-      'color:#e6e6f0;margin:12px 0 0">' +
+      'color:var(--text);margin:12px 0 0">' +
       '<input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') +
       ' style="width:auto;margin:0;padding:0;flex-shrink:0">' + esc(text) +
       '</label>';
@@ -1018,13 +1035,15 @@
 
   // 原生 confirm 弹不出来时的卡片内二次确认
   function confirmRow(i) {
-    return '<div style="margin-top:10px;padding:10px;border-radius:10px;' +
-      'background:rgba(239,68,68,.08);border:1px solid rgba(248,113,122,.35)">' +
-      '<div style="font-size:13px;color:#fca5a5">' + esc(t('sub.confirmDeleteInline')) + '</div>' +
+    // role="alert"：二次确认是「突然出现的、需要立刻处理的东西」，
+    // 用 assertive 播报，否则读屏用户点了「删除」后什么也没听到。
+    return '<div role="alert" style="margin-top:10px;padding:10px;border-radius:10px;' +
+      'background:var(--red-soft);border:1px solid var(--red-border)">' +
+      '<div style="font-size:13px;color:var(--red-text)">' + esc(t('sub.confirmDeleteInline')) + '</div>' +
       '<div style="display:flex;gap:6px">' +
         '<button class="btn" data-ps-del-ok="' + i + '"' +
           ' style="margin:8px 0 0;flex:1;padding:9px;font-size:13px;' +
-          'background:#ef4444;color:#fff">' + esc(t('sub.confirmDeleteBtn')) + '</button>' +
+          'background:var(--red);color:var(--on-danger)">' + esc(t('sub.confirmDeleteBtn')) + '</button>' +
         '<button class="btn ghost" data-ps-del-no="' + i + '"' +
           ' style="width:auto;margin:8px 0 0;padding:9px 14px;font-size:13px;flex:0 0 auto">' +
           esc(t('common.cancel')) + '</button>' +
@@ -1055,9 +1074,13 @@
       ops = '<div style="display:flex;gap:6px;margin-top:8px">' +
           '<button class="btn ghost" data-ps-edit="' + i + '"' + (busyAny ? ' disabled' : '') +
             ' style="margin:0;flex:1;padding:10px;font-size:14px">' + esc(t('common.edit')) + '</button>' +
-          '<button class="btn" data-ps-del="' + i + '"' + (busyAny ? ' disabled' : '') +
+          // 删除是不可撤销操作：aria-describedby 说明后果。光一个「删除」
+          // 读屏用户不知道删的是订阅本身，还是只删本地缓存。
+          '<span id="ps-del-desc-' + i + '" class="sr-only">' +
+            esc(tf('sub.delDesc', '删除这条订阅本身，路由器上对应的订阅也会一起消失，不可撤销。')) + '</span>' +
+          '<button class="btn" data-ps-del="' + i + '" aria-describedby="ps-del-desc-' + i + '"' + (busyAny ? ' disabled' : '') +
             ' style="width:auto;margin:0;padding:10px 14px;font-size:14px;flex:0 0 auto;' +
-            'background:rgba(239,68,68,.14);color:#f8717a;border:1px solid rgba(248,113,122,.45)">' +
+            'background:var(--red-soft-2);color:var(--red-text);border:1px solid var(--red-border-2)">' +
             (delBusy ? esc(t('sub.deleting')) : esc(t('common.delete'))) +
           '</button>' +
         '</div>';
@@ -1075,7 +1098,8 @@
           badge(enabledText, s.enabled === true) +
           badge(autoText, s.autoUpdate === true) +
         '</div>' +
-        '<div class="hint" style="margin-top:8px">' + esc(useText) + '</div>' +
+        // 用量是异步查回来的：polite 播报结果，用户不用盯着屏幕等
+        '<div class="hint" style="margin-top:8px" role="status" aria-live="polite">' + esc(useText) + '</div>' +
         '<div style="display:flex;gap:8px;margin-top:12px">' +
           '<button class="btn ghost" data-ps-update="' + i + '"' + (updBusy ? ' disabled' : '') +
             ' style="margin:0;flex:1;padding:11px;font-size:14px">' +
@@ -1088,7 +1112,7 @@
         '</div>' +
         ops +
         (editing
-          ? '<div style="margin-top:16px;border-top:1px solid #26263a;padding-top:12px">' +
+          ? '<div style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">' +
               formBlock('edit') +
             '</div>'
           : '') +
@@ -1155,7 +1179,7 @@
             '</div>' +
           '</div>' +
         '</div>' +
-        '<div style="margin-top:10px;border-top:1px solid #26263a;padding-top:8px">' + body + '</div>' +
+        '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">' + body + '</div>' +
       '</div>';
   }
 

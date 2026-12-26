@@ -27,8 +27,31 @@
   --red: #ef4444;
   --amber: #fbbf24;        /* 警告/偏慢，10.87:1 @ card */
 
+  /* ── 上传/下载、危险操作（新增）───────────────────────────────────
+     上传绿 --green 和下载蓝 --blue 是一对。原来只有 --green，
+     JS 里 6 处下载蓝写死 #60a5fa / #3b82f6，主题覆盖不到。
+     --blue-strong 是图表折线用的深一档（原来写死 rgb(59,130,246)）。
+     --on-accent / --on-danger 分开命名：浅色主题下强调色底可能要换深色文字，
+     危险色底则永远是白字。 */
+  --blue: #60a5fa;
+  --blue-strong: #3b82f6;
+  --red-text: #fca5a5;
+  --on-accent: #fff;
+  --on-danger: #fff;
+  --green-soft: rgba(34, 197, 94, .12);
+  --green-border: rgba(34, 197, 94, .45);
+  /* 这两个的色值不一致（239,68,68 vs 248,113,122）是**历史遗留**：原代码里
+     危险操作的底色写 rgba(239,68,68,.08)、描边写 rgba(248,113,122,.35)。
+     按原值搬过来没顺手统一，免得一次改两处观感；以后要统一就改这两行。 */
+  --red-soft: rgba(239, 68, 68, .08);
+  --red-border: rgba(248, 113, 122, .35);
+  /* 「更危险」的一档：删除按钮用，比二次确认框醒目。
+     两档的差别是有意的 —— 合并成一档会丢掉「这个动作不可逆」的视觉提示。 */
+  --red-soft-2: rgba(239, 68, 68, .14);
+  --red-border-2: rgba(248, 113, 122, .45);
+
   /* ── accent 的三种角色（新增）───────────────────────────────────
-     原来全项目只有一支 --accent，既当底色又当文字色，于是文字对比度掉到 4.06:1。 */
+   原来全项目只有一支 --accent，既当底色又当文字色，于是文字对比度掉到 4.06:1。 */
   --accent-text: #a5b4fc;    /* 文字 / 图标，9.11:1 @ card */
   --accent-text-2: #c7d2fe;  /* 已经铺了 accent 底的文字，9.82:1 */
   --accent-strong: #4f46e5;  /* 实心主按钮底，白字 6.29:1 */
@@ -107,6 +130,11 @@
   --chrome: rgba(0,0,0,.94);
   --scrim: rgba(0,0,0,.82);
   --toast-bg: rgba(20,20,20,.96);
+
+  /* 纯黑上 #60a5fa 与 #fca5a5 相对偏暗，各提亮一档。
+     实测对比度（docs/COLOR_INVENTORY.md）：#7db4ff 9.6:1 @ #000、#ffb3b3 11.9:1。 */
+  --blue: #7db4ff;
+  --red-text: #ffb3b3;
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -146,6 +174,11 @@
   --chrome: rgba(18,18,24,.94);
   --scrim: rgba(10,10,14,.72);
   --toast-bg: rgba(22,22,30,.94);
+
+  /* 柔和主题整体去饱和，下载蓝同步降一档饱和度，避免成为全页最艳的颜色。
+     实测 5.24:1 @ card，仍过 AA。 */
+  --blue: #7d9fd1;
+  --red-text: #e8a0a0;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -188,6 +221,9 @@ header h1 { font-size: var(--fs-xl); margin: 0; font-weight: 600; }
 #node-bar {
   display: flex; align-items: center; gap: 6px;
   min-width: 0; max-width: 62%;
+  /* 触控区 ≥44px：原来 padding 6px + 12px 字 ≈ 30px 高，
+     在顶栏里属于「容易点不中」的尺寸。 */
+  min-height: 44px;
   margin: 0; padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -238,10 +274,13 @@ header h1 { font-size: var(--fs-xl); margin: 0; font-weight: 600; }
 }
 #node-panel .np-title { font-size: var(--fs-lg); font-weight: 600; }
 #node-panel .np-x {
-  width: 32px; height: 32px;
+  /* 关闭按钮：32×32 低于 44px 触控下限，且它就在标题旁边，
+     手指稍微偏一点就点到标题（没反应）。放大到 44×44。 */
+  width: 44px; height: 44px;
   border: 0; border-radius: var(--radius-sm);
   background: var(--card2); color: var(--muted);
   font-size: var(--fs-lg); line-height: 1; font-family: inherit;
+  cursor: pointer;
 }
 #node-panel .np-searchbar {
   display: flex; align-items: center; gap: var(--space-2);
@@ -267,19 +306,39 @@ header h1 { font-size: var(--fs-xl); margin: 0; font-weight: 600; }
 }
 #node-panel .np-node {
   display: flex; align-items: center; gap: var(--space-2);
-  padding: 10px var(--space-2);
+  /* 触控区 ≥44px：行高交给 .np-nm / .np-fav 的 min-height 撑，
+     这里只留左右留白 —— 上下 padding 会把行撑到 64px，太胖。 */
+  padding: 0 var(--space-2);
+  min-height: 44px;
   border-radius: var(--radius-sm);
   font-size: var(--fs-base);
   cursor: pointer;
 }
 #node-panel .np-node:active { background: var(--accent-soft-2); }
 #node-panel .np-node.sel { background: var(--accent-soft); color: var(--accent-text); }
-#node-panel .np-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#node-panel .np-nm {
+  flex: 1; min-width: 0; min-height: 44px;
+  display: flex; align-items: center;
+  margin: 0; padding: 0;
+  background: none; border: 0;
+  color: inherit; font: inherit; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer;
+}
 #node-panel .np-delay { flex-shrink: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 #node-panel .np-fav {
-  flex-shrink: 0; padding: 0 2px;
-  color: var(--amber); font-size: var(--fs-base);
+  /* 星标是按钮：视觉上还是一个小符号，触控区撑到 44×44。
+     未收藏用 --muted（5.38:1），原来的 #6b7280 只有 3.78:1，不过 AA。 */
+  flex-shrink: 0;
+  width: 44px; height: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  margin: 0; padding: 0;
+  background: none; border: 0;
+  color: var(--muted); font-size: var(--fs-base); line-height: 1;
+  cursor: pointer;
 }
+#node-panel .np-fav.on { color: var(--amber); }
+#node-panel .np-fav:active { background: var(--accent-soft-2); border-radius: var(--radius-sm); }
 #node-panel .np-tick { flex-shrink: 0; color: var(--accent-text); font-size: var(--fs-md); }
 #node-panel .np-empty { padding: 24px 8px; text-align: center; color: var(--muted); font-size: var(--fs-md); }
 #node-panel .np-foot { padding: var(--space-2) var(--space-4) var(--space-3); }
@@ -293,20 +352,78 @@ main { padding: var(--space-3) var(--space-4); }
   /* 深色底上 1.37:1 的描边几乎看不见，靠顶边一道高光把卡片「抬」起来 */
   box-shadow: inset 0 1px 0 var(--card-hi);
 }
-.group { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; }
+.group { display: flex; align-items: center; cursor: pointer; user-select: none; }
+/* 组头可点区域做成 <button class="group-main">：视觉和原来一样，但对读屏
+   暴露成「按钮 + 展开/收起」。这里不再用 justify-content:space-between ——
+   .group-main 用 flex:1 吃掉剩余空间，布局效果相同。 */
+.group .group-main {
+  flex: 1; min-width: 0; min-height: 48px;
+  display: flex; align-items: center;
+  margin: 0; padding: 0;
+  background: none; border: 0;
+  color: inherit; font: inherit; text-align: left;
+  cursor: pointer;
+}
 .group .info { min-width: 0; flex: 1; }
-.group .name { font-weight: 600; font-size: var(--fs-lg); }
-.group .now { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group .name { display: block; font-weight: 600; font-size: var(--fs-lg); }
+.group .now { display: block; font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ⚡：整组测速。视觉上还是一个小图标，触控区撑到 44×44 */
+.group .group-test {
+  flex-shrink: 0;
+  width: 44px; height: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  margin: 0 0 0 var(--space-3); padding: 0;
+  background: none; border: 0; border-radius: var(--radius-sm);
+  color: var(--text); font-size: 14px; line-height: 1;
+  cursor: pointer; opacity: .8;
+  -webkit-tap-highlight-color: transparent;
+}
+.group .group-test:disabled { opacity: .5; cursor: default; }
+.group .group-test:active { background: var(--card2); }
 .group .chev { color: var(--muted); transition: transform .2s; font-size: var(--fs-sm); margin-left: var(--space-3); }
 .group.open .chev { transform: rotate(90deg); }
 .nodes { display: none; margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-2); }
 .nodes.show { display: block; }
-.node { padding: 10px var(--space-2); border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: var(--space-2); transition: background-color .15s ease; }
+/* 节点行：上下 padding 去掉，高度交给里面的按钮（都 ≥44px），
+   否则 44px 按钮 + 10px padding 会让每行变成 64px。 */
+.node { padding: 0 var(--space-2); min-height: 44px; border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: var(--space-2); transition: background-color .15s ease; }
 .node:active { background: var(--card2); }
 .node.sel { background: var(--accent-soft); color: var(--accent-text); }
 /* .node:active 和 .node.sel 同权重，选中行按下时得单独给反馈，否则点了没反应 */
 .node.sel:active { background: var(--accent-soft-2); }
-.node .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 节点名是按钮（点它 = 切到这个节点） */
+.node .nm {
+  flex: 1; min-width: 0; min-height: 44px;
+  display: flex; align-items: center;
+  margin: 0; padding: 0;
+  background: none; border: 0;
+  color: inherit; font: inherit; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer;
+}
+/* 延迟区域是「点一下测这个节点」的按钮，同样要 44×44 */
+.node .delay {
+  flex-shrink: 0;
+  min-width: 44px; min-height: 44px;
+  display: inline-flex; align-items: center; justify-content: flex-end;
+  margin: 0; padding: 0 4px;
+  background: none; border: 0; border-radius: var(--radius-xs);
+  font-family: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.node .delay:active { background: var(--card2); }
+/* 收藏星：未收藏 --muted（5.38:1），已收藏 --amber */
+.node .fav {
+  flex-shrink: 0;
+  width: 44px; height: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  margin: 0; padding: 0;
+  background: none; border: 0;
+  color: var(--muted); font-size: 16px; line-height: 1;
+  cursor: pointer;
+}
+.node .fav.on { color: var(--amber); }
+.node .fav:active { background: var(--card2); border-radius: var(--radius-sm); }
 .node .tick { color: var(--green); font-size: var(--fs-sm); flex-shrink: 0; }
 
 nav {
@@ -348,7 +465,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
    注意结构层**不写 border**：描边风格要加 1px 边框，写进基础规则会让 filled
    风格（当前默认）每个按钮都矮 2px，等于顺手改了 dark 的观感。 */
 .btn {
-  width: 100%; background: var(--accent-strong); color: #fff;
+  width: 100%; background: var(--accent-strong); color: var(--on-accent);
   border: 0; border-radius: var(--radius-md);
   padding: 13px; font-size: var(--fs-lg); font-weight: 600; margin-top: var(--space-4);
   cursor: pointer;
@@ -366,7 +483,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
    刻意不用更亮的底色 —— 更亮意味着白字对比度更低，而 6.29:1 本来就是
    为了过 AA 才从 #6366f1 换成 #4f46e5 的。 */
 .btn.primary {
-  background: var(--accent-strong); color: #fff;
+  background: var(--accent-strong); color: var(--on-accent);
   /* 顶边一道亮高光 + 一圈同色系亮边 + 一层投影，三层叠起来才是「主按钮」。
      单靠 1px 亮边在 filled 风格下几乎看不出来（底色和亮边都是靛蓝，只差 2.11:1），
      而提亮底色会让白字掉到 4.5 以下，所以只能靠高光和投影。 */
@@ -380,7 +497,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
    结果主页最重要的动作一点强调都没有；历史页的「立即采样一次」却是实心 accent。
    用属性选择器把它拉回主按钮，不动 JS。
    它同时是个「隐式主按钮」，所以下面四套风格里都要跟着当前风格的主按钮走。 */
-.btn.ghost[data-act="test-all"] { background: var(--accent-strong); color: #fff; }
+.btn.ghost[data-act="test-all"] { background: var(--accent-strong); color: var(--on-accent); }
 .btn.ghost[data-act="test-all"]:active { background: var(--accent-press); }
 
 /* ── 风格 2/4：outlined（描边）─────────────────────────────────── */
@@ -424,7 +541,7 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 /* 按下直接「填实」，是这四套风格里最明确的一次按压反馈 */
 [data-btn-style="soft"] .btn.primary:active,
 [data-btn-style="soft"] .btn.ghost[data-act="test-all"]:active {
-  background: var(--accent-strong); color: #fff;
+  background: var(--accent-strong); color: var(--on-accent);
 }
 [data-btn-style="soft"] .btn.ghost {
   background: transparent; color: var(--text); border: 0;
@@ -678,10 +795,12 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 /* 28px 的关闭按钮低于 44px 的最小点击区，放大到 32px */
 .oc-x {
   flex-shrink: 0;
-  width: 32px; height: 32px;
+  /* 关闭按钮 44×44（原来 32×32 低于触控下限） */
+  width: 44px; height: 44px;
   border: 0; border-radius: var(--radius-sm);
   background: var(--card2); color: var(--muted);
   font-size: var(--fs-lg); line-height: 1;
+  cursor: pointer;
 }
 .oc-body { font-size: var(--fs-md); color: var(--muted); line-height: 1.7; margin-top: var(--space-2); }
 .oc-body p { margin: 0 0 6px; }
@@ -705,6 +824,8 @@ label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: va
 .seg { display: flex; gap: var(--space-2); }
 .seg button {
   flex: 1; min-width: 0;
+  /* 44px 触控下限：10px padding + 13px 字 ≈ 36px，差一截 */
+  min-height: 44px;
   padding: 10px 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -891,4 +1012,71 @@ section[data-group].no-inert .group-body {
   .seg button:active,
   nav button:active .ic { transform: none !important; }
   .sw-spin { animation-duration: 2.5s; }
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   无障碍（a11y）配套样式
+
+   这一段的规则都是「不改视觉、只补可访问性」：
+   44px 触控区、按钮重置、屏幕阅读器专用文本、焦点可见环。
+   ══════════════════════════════════════════════════════════════════ */
+
+/* 屏幕阅读器专用：视觉上完全不可见，但仍在无障碍树里。
+   用来放 aria-describedby 指向的「后果说明」这类不该占屏幕空间的文字。
+   不用 display:none / visibility:hidden —— 那两种会把元素从无障碍树里摘掉。 */
+.sr-only {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 设置页里「不是 label 的小标题」。
+   原来那几处写的是 <label>，但下面没有控件（分段选择器 / 按钮），
+   label 关联不到东西；换成 span + 这个类，视觉和 label 一致。 */
+.field-label {
+  display: block;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  margin: var(--space-4) 0 6px;
+}
+
+/* 设置页路由器卡片里的小按钮：内联 padding 只有 6px 10px（≈28px 高），
+   低于触控下限。min-height 不改变内联 padding，只把高度顶到 44px。 */
+section[data-group] .btn { min-height: 44px; }
+/* 全项目兜底：不少按钮用内联 padding 压到了 28~39px（连接页的「断开」、
+   日志页的「暂停/清空/重连」、订阅页的「刷新」）。基础 .btn 本身是 44px，
+   这里只对「被内联样式压扁」的那批生效，不会改变原本就达标的按钮。 */
+.btn { min-height: 44px; }
+/* 状态页的四个页签是内联样式的按钮，同样顶到 44px */
+[data-net-tab] { min-height: 44px; }
+/* 日志级别按钮 */
+[data-log-level] { min-height: 44px; }
+
+/* 键盘 / 外接键盘的焦点可见环。
+   TalkBack 自己会画焦点框，不依赖这个；但 TalkBack 用户常同时用键盘，
+   而这套 UI 原来只有 #node-bar 有 :focus-visible。
+   用 :focus-visible 而不是 :focus：触屏点击不该留下环。 */
+.btn:focus-visible,
+.seg button:focus-visible,
+.group-main:focus-visible,
+.group-test:focus-visible,
+.node .nm:focus-visible,
+.node .delay:focus-visible,
+.node .fav:focus-visible,
+#node-panel .np-nm:focus-visible,
+#node-panel .np-fav:focus-visible,
+#node-panel .np-x:focus-visible,
+[data-net-tab]:focus-visible,
+[data-log-level]:focus-visible,
+.oc-x:focus-visible,
+nav button:focus-visible,
+.group-head:focus-visible,
+main:focus-visible {
+  outline: 2px solid var(--accent-base);
+  outline-offset: 2px;
 }

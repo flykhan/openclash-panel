@@ -16,6 +16,34 @@
 
   /** 取翻译：OCApp 里的 t() 带兜底（语言包没加载时退回 key 本身） */
   const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+  /** 缺 key 时用中文兜底（本轮新加的 aria-label / 描述文案） */
+  const tf = (k, fb, ...a) => (window.OCApp && window.OCApp.tf) ? window.OCApp.tf(k, fb, ...a) : fb;
+
+  /* 颜色一律走 style.css 的变量，本页不写死任何色值。
+   * 内联样式可以直接写 var(--xxx)，但 canvas 的 fillStyle / strokeStyle 认不了
+   * var()，得先解析成真实颜色，所以下面两个 helper 只给 canvas 用。 */
+
+  /** 读 CSS 变量。[data-theme] 覆盖的是 <html> 上的变量，这里读的就是生效值 */
+  function cssVar(name, fallback) {
+    try {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      if (v) return v;
+    } catch (e) { /* 极少数老 WebView 没有 getComputedStyle 就退回默认值 */ }
+    return fallback;
+  }
+
+  /** 把 #rrggbb / rgb() / rgba() 转成带指定透明度的 rgba()，认不出来就原样返回 */
+  function withAlpha(color, a) {
+    const c = String(color).trim();
+    let m = /^#([0-9a-f]{6})$/i.exec(c);
+    if (m) {
+      const n = parseInt(m[1], 16);
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+    }
+    m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(c);
+    if (m) return 'rgba(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + a + ')';
+    return c;
+  }
 
   /* ============================================================
    * 模块级状态
@@ -33,10 +61,10 @@
   const LOG_MAX = 500;
   // 只存 key，label 在渲染时取词 —— 本文件可能早于语言包加载
   const LOG_LEVELS = [
-    { key: 'info', labelKey: 'net.levelInfo', color: '#6366f1' },
-    { key: 'warning', labelKey: 'net.levelWarn', color: '#f59e0b' },
-    { key: 'error', labelKey: 'net.levelError', color: '#ef4444' },
-    { key: 'debug', labelKey: 'net.levelDebug', color: '#8a8aa0' },
+    { key: 'info', labelKey: 'net.levelInfo', color: 'var(--accent-base)' },
+    { key: 'warning', labelKey: 'net.levelWarn', color: 'var(--amber)' },
+    { key: 'error', labelKey: 'net.levelError', color: 'var(--red)' },
+    { key: 'debug', labelKey: 'net.levelDebug', color: 'var(--muted)' },
   ];
   const logState = {
     entries: [],      // { id, level, text, ts }
@@ -168,8 +196,8 @@
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rule)}${rulePayload ? ' · ' + esc(rulePayload) : ''}</div></div>
           <div style="min-width:0"><div style="color:var(--muted)">${t('net.chain')}</div>
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(chains.join(' → '))}">${esc(chains.length ? chains.join(' → ') : '—')}</div></div>
-          <div><div style="color:var(--muted)">${t('net.upload')}</div><div style="color:#22c55e">${fmtBytes(up)}</div></div>
-          <div><div style="color:var(--muted)">${t('net.download')}</div><div style="color:#60a5fa">${fmtBytes(down)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.upload')}</div><div style="color:var(--green)">${fmtBytes(up)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.download')}</div><div style="color:var(--blue)">${fmtBytes(down)}</div></div>
           <div><div style="color:var(--muted)">${t('net.totalTraffic')}</div><div>${fmtBytes(total)}</div></div>
           <div><div style="color:var(--muted)">${t('net.duration')}</div><div>${esc(dur)}</div></div>
         </div>
@@ -190,13 +218,18 @@
           <div style="font-size:18px;font-weight:600">${conns.length}</div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;margin-top:8px">
-          <div><div style="color:var(--muted)">${t('net.totalUpload')}</div><div style="color:#22c55e">${fmtBytes(uploadTotal)}</div></div>
-          <div><div style="color:var(--muted)">${t('net.totalDownload')}</div><div style="color:#60a5fa">${fmtBytes(downloadTotal)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.totalUpload')}</div><div style="color:var(--green)">${fmtBytes(uploadTotal)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.totalDownload')}</div><div style="color:var(--blue)">${fmtBytes(downloadTotal)}</div></div>
         </div>
         <div class="hint" style="margin:8px 0 0">${t('net.sumHint')}</div>
         <div style="display:flex;gap:8px;margin-top:12px">
           <button class="btn ghost" id="btn-conn-refresh" style="margin:0;flex:1;padding:10px;font-size:13px">${t('common.refresh')}</button>
-          <button class="btn" id="btn-conn-killall" style="margin:0;flex:1;padding:10px;font-size:13px;background:#ef4444">${t('net.disconnectAll')}</button>
+          <!-- 危险操作：aria-describedby 说明后果。按钮文字只有「断开全部」四个字，
+               读屏用户无法判断它会不会影响正在下载的东西；描述里说清「立刻中断、
+               不可撤销」。描述放在 sr-only 里，视觉上不占地方。 -->
+          <span id="conn-killall-desc" class="sr-only">${esc(tf('net.killAllDesc', '立刻断开当前所有活动连接，正在进行的下载和长连接会中断，且不可撤销。'))}</span>
+          <button class="btn" id="btn-conn-killall" aria-describedby="conn-killall-desc"
+                  style="margin:0;flex:1;padding:10px;font-size:13px;background:var(--red)">${t('net.disconnectAll')}</button>
         </div>
       </div>`;
   }
@@ -205,7 +238,9 @@
     return `
       <div id="conn-summary"></div>
       <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div class="hint" style="margin:0;min-width:0" id="conn-status">${t('net.preparing')}</div>
+        <!-- 连接数每 3 秒变一次：polite 播报「当前 12 条连接」，用户不用反复去读 -->
+        <div class="hint" style="margin:0;min-width:0" id="conn-status"
+             role="status" aria-live="polite">${t('net.preparing')}</div>
         <div class="hint" style="margin:0;margin-left:auto;white-space:nowrap">${t('net.autoRefresh')}</div>
       </div>
       <div id="conn-list"><div class="spinner">${t('common.loading')}</div></div>`;
@@ -336,9 +371,12 @@
   function renderRules() {
     return `
       <div class="card">
-        <input id="rule-q" placeholder="${esc(t('net.ruleSearchPh'))}" value="${esc(ruleState.q)}"
+        <!-- placeholder 不是 label：一输入内容它就没了，读屏也就失去用途说明 -->
+        <input id="rule-q" aria-label="${esc(t('net.ruleSearchPh'))}"
+               placeholder="${esc(t('net.ruleSearchPh'))}" value="${esc(ruleState.q)}"
                autocapitalize="none" spellcheck="false" style="margin-bottom:0">
-        <div class="hint" id="rule-status" style="margin-top:8px">${ruleState.loading ? t('common.loading') : ''}</div>
+        <div class="hint" id="rule-status" role="status" aria-live="polite"
+             style="margin-top:8px">${ruleState.loading ? t('common.loading') : ''}</div>
       </div>
       <div id="rule-list"><div class="spinner">${t('common.loading')}</div></div>
       <div id="rule-more"></div>`;
@@ -381,7 +419,7 @@
         listEl.innerHTML = show.map((r) => `
           <div class="card" style="padding:11px 12px;margin-bottom:8px">
             <div style="display:flex;gap:8px;align-items:baseline">
-              <span style="font-size:11px;padding:2px 7px;border-radius:6px;background:rgba(99,102,241,.18);color:#a5b4fc;flex-shrink:0">${esc(r.type || '—')}</span>
+              <span style="font-size:11px;padding:2px 7px;border-radius:6px;background:var(--accent-soft);color:var(--accent-text);flex-shrink:0">${esc(r.type || '—')}</span>
               <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px">${esc(r.payload || '—')}</span>
             </div>
             <div style="display:flex;gap:8px;align-items:baseline;margin-top:7px;font-size:12px">
@@ -450,22 +488,29 @@
    * ============================================================ */
 
   function renderLogs() {
-    const levels = LOG_LEVELS.map((l) => `
-      <button class="btn ghost" data-log-level="${l.key}"
-              style="${logState.level === l.key ? 'background:rgba(99,102,241,.22);color:#c7d2fe;border:1px solid #6366f1' : ''};
-                     width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${t(l.labelKey)}</button>`).join('');
-
     return `
       <div class="card">
-        <div style="display:flex;gap:6px">${levels}</div>
+        <!-- role="group" + aria-pressed：四个级别是「单选筛选」，不是导航。
+             不用 radiogroup 是因为 radio 要求方向键漫游，而这里点一下
+             整块工具条会重绘，方向键做了也接不住焦点（反而更糟）。 -->
+        <div role="group" aria-label="${esc(tf('net.levelFilter', '日志级别筛选'))}"
+             style="display:flex;gap:6px">${logLevelBarHtml()}</div>
         <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn ghost" id="btn-log-pause" style="margin:0;flex:1;padding:10px;font-size:13px">${logState.paused ? t('net.resume') : t('net.pause')}</button>
+          <button class="btn ghost" id="btn-log-pause" aria-pressed="${logState.paused ? 'true' : 'false'}"
+                  style="margin:0;flex:1;padding:10px;font-size:13px">${logState.paused ? t('net.resume') : t('net.pause')}</button>
           <button class="btn ghost" id="btn-log-clear" style="margin:0;flex:1;padding:10px;font-size:13px">${t('net.clear')}</button>
           <button class="btn ghost" id="btn-log-reconnect" style="margin:0;flex:1;padding:10px;font-size:13px">${t('net.reconnect')}</button>
         </div>
-        <div class="hint" id="log-status" style="margin-top:8px">${t('common.connecting')}</div>
+        <!-- 连接状态（已连接 / 重连中 / 已断开）要读出来：它是用户唯一能
+             判断「日志是不是在实时更新」的依据。polite，不打断手头在读的日志。 -->
+        <div class="hint" id="log-status" role="status" aria-live="polite"
+             style="margin-top:8px">${t('common.connecting')}</div>
       </div>
-      <div id="log-list" style="background:#15151d;border:1px solid #26263a;border-radius:14px;padding:8px;
+      <!-- role="log" 但 aria-live="off"：语义上它确实是日志，可日志每秒刷好多行，
+           开 live 会让读屏一路被打断。让用户自己进去读，状态变化走上面的 #log-status。 -->
+      <div id="log-list" role="log" aria-live="off"
+           aria-label="${esc(tf('net.logList', '实时日志'))}"
+           style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:8px;
            height:58vh;min-height:240px;overflow-y:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
            font-size:12px;line-height:1.55;-webkit-overflow-scrolling:touch">
         <div class="spinner">${t('net.waitingLogs')}</div>
@@ -473,11 +518,24 @@
       <div class="hint" style="margin-top:8px">${t('net.logBufferHint')}</div>`;
   }
 
+  // 级别按钮。renderLogs 和「切换级别后只重绘工具条」共用这一份 ——
+  // 两处各写一份的话，加 aria-pressed 时一定会漏一处。
+  function logLevelBarHtml() {
+    return LOG_LEVELS.map((l) => {
+      const on = logState.level === l.key;
+      return '<button type="button" class="btn ghost" data-log-level="' + l.key + '"'
+        + ' aria-pressed="' + (on ? 'true' : 'false') + '"'
+        + ' style="' + (on ? 'background:var(--accent-soft-2);color:var(--accent-text-2);border:1px solid var(--accent-base)' : '') + ';'
+        + 'width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">'
+        + t(l.labelKey) + '</button>';
+    }).join('');
+  }
+
   function logColor(level) {
     for (let i = 0; i < LOG_LEVELS.length; i++) {
       if (LOG_LEVELS[i].key === level) return LOG_LEVELS[i].color;
     }
-    return '#8a8aa0';
+    return 'var(--muted)';
   }
 
   function logLabel(level) {
@@ -488,8 +546,8 @@
   }
 
   function logLineHtml(e) {
-    return '<div style="display:flex;gap:8px;padding:2px 0;border-bottom:1px solid rgba(38,38,58,.55)">' +
-      '<span style="color:#5a5a72;flex-shrink:0">' + esc(e.ts) + '</span>' +
+    return '<div style="display:flex;gap:8px;padding:2px 0;border-bottom:1px solid var(--border)">' +
+      '<span style="color:var(--muted);flex-shrink:0">' + esc(e.ts) + '</span>' +
       '<span style="flex-shrink:0;color:' + logColor(e.level) + '">[' + esc(logLabel(e.level)) + ']</span>' +
       '<span style="flex:1;min-width:0;word-break:break-all;white-space:pre-wrap">' + esc(e.text) + '</span>' +
       '</div>';
@@ -560,13 +618,13 @@
   function connectLogs() {
     const myGen = gen;
     if (logState.sock) { closeSocket(logState.sock); logState.sock = null; }
-    setLogStatus(t('common.connecting'), '#8a8aa0');
+    setLogStatus(t('common.connecting'), 'var(--muted)');
 
     let ws;
     try {
       ws = openWS('/logs?level=' + encodeURIComponent(logState.level));
     } catch (e) {
-      setLogStatus(t('net.cannotConnect', e.message), '#ef4444');
+      setLogStatus(t('net.cannotConnect', e.message), 'var(--red)');
       return;
     }
     logState.sock = ws;
@@ -574,7 +632,7 @@
     ws.onopen = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
       logState.attempts = 0;
-      setLogStatus(t('net.logConnected'), '#22c55e');
+      setLogStatus(t('net.logConnected'), 'var(--green)');
     };
 
     ws.onmessage = function (ev) {
@@ -587,19 +645,19 @@
 
     ws.onerror = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
-      setLogStatus(t('net.reconnecting'), '#ef4444');
+      setLogStatus(t('net.reconnecting'), 'var(--red)');
     };
 
     ws.onclose = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
       logState.sock = null;
       if (logState.attempts >= 3) {
-        setLogStatus(t('net.logDisconnected'), '#ef4444');
+        setLogStatus(t('net.logDisconnected'), 'var(--red)');
         toast(t('net.logConnFailed'), 3000);
         return;
       }
       logState.attempts++;
-      setLogStatus(t('net.reconnectIn', logState.attempts), '#f59e0b');
+      setLogStatus(t('net.reconnectIn', logState.attempts), 'var(--amber)');
       if (logState.retryTimer) clearTimeout(logState.retryTimer);
       logState.retryTimer = setTimeout(() => {
         logState.retryTimer = null;
@@ -617,39 +675,38 @@
     logState.renderedIds = new Set();
     listEl.innerHTML = '<div class="spinner">' + t('net.waitingLogs') + '</div>';
 
-    // 级别切换
-    const lvlBtns = document.querySelectorAll('[data-log-level]');
-    for (let i = 0; i < lvlBtns.length; i++) {
-      lvlBtns[i].addEventListener('click', () => {
-        const lv = lvlBtns[i].getAttribute('data-log-level');
-        if (lv === logState.level) return;
-        logState.level = lv;
-        // 重新渲染工具条（高亮当前级别）——只重建按钮区，不动日志列表
-        const bar = lvlBtns[i].parentNode;
-        if (bar) {
-          bar.innerHTML = LOG_LEVELS.map((l) => `
-            <button class="btn ghost" data-log-level="${l.key}"
-                    style="${logState.level === l.key ? 'background:rgba(99,102,241,.22);color:#c7d2fe;border:1px solid #6366f1' : ''};
-                           width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${t(l.labelKey)}</button>`).join('');
-          const nb = bar.querySelectorAll('[data-log-level]');
-          for (let j = 0; j < nb.length; j++) {
-            nb[j].addEventListener('click', () => {
-              const lv2 = nb[j].getAttribute('data-log-level');
-              if (lv2 === logState.level) return;
-              logState.level = lv2;
-              pushLog('info', t('net.logLevelChanged', logLabel(lv2)));
-              logState.attempts = 0;
-              if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
-              connectLogs();
-            });
-          }
-        }
-        pushLog('info', t('net.logLevelChanged', logLabel(lv)));
-        logState.attempts = 0;
-        if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
-        connectLogs();
-      });
+    // 级别切换。
+    // 写成一个函数、两处复用（首次绑定 + 工具条重绘后的重新绑定）：
+    // 原来这里是两份几乎相同的 handler，第二份还不重绘工具条 ——
+    // 结果第二次点级别时高亮不跟着走（顺手修掉，行为更一致）。
+    function bindLevelButtons() {
+      const nb = document.querySelectorAll('[data-log-level]');
+      for (let j = 0; j < nb.length; j++) {
+        nb[j].addEventListener('click', () => selectLevel(nb[j].getAttribute('data-log-level')));
+      }
     }
+
+    function selectLevel(lv) {
+      if (!lv || lv === logState.level) return;
+      logState.level = lv;
+      // 只重建按钮区，不动日志列表（列表重绘会闪）
+      const first = document.querySelector('[data-log-level]');
+      const bar = first ? first.parentNode : null;
+      if (bar) {
+        bar.innerHTML = logLevelBarHtml();
+        bindLevelButtons();
+        // 原来的按钮已经被 innerHTML 换掉了，焦点会掉到 body：
+        // 落到新的「已选中」按钮上，读屏用户才能接着按。
+        const cur = bar.querySelector('[data-log-level][aria-pressed="true"]');
+        if (cur) { try { cur.focus(); } catch (e) { /* ignore */ } }
+      }
+      pushLog('info', t('net.logLevelChanged', logLabel(lv)));
+      logState.attempts = 0;
+      if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
+      connectLogs();
+    }
+
+    bindLevelButtons();
 
     // 暂停 / 继续
     const pauseBtn = document.getElementById('btn-log-pause');
@@ -657,6 +714,9 @@
       pauseBtn.addEventListener('click', () => {
         logState.paused = !logState.paused;
         pauseBtn.textContent = logState.paused ? t('net.resume') : t('net.pause');
+        // aria-pressed 跟着文字一起翻：只改文字的话，读屏只会听到「继续」，
+        // 不知道现在是「暂停中」还是「已暂停」。
+        pauseBtn.setAttribute('aria-pressed', logState.paused ? 'true' : 'false');
         if (!logState.paused) flushLogs();
       });
     }
@@ -699,24 +759,29 @@
       <div class="card">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px">
           <div><div style="color:var(--muted)">${t('net.curUp')}</div>
-            <div id="tr-up" style="font-size:20px;font-weight:600;color:#22c55e">0 B/s</div></div>
+            <div id="tr-up" style="font-size:20px;font-weight:600;color:var(--green)">0 B/s</div></div>
           <div><div style="color:var(--muted)">${t('net.curDown')}</div>
-            <div id="tr-down" style="font-size:20px;font-weight:600;color:#60a5fa">0 B/s</div></div>
+            <div id="tr-down" style="font-size:20px;font-weight:600;color:var(--blue)">0 B/s</div></div>
           <div><div style="color:var(--muted)">${t('net.peakUp')}</div>
-            <div id="tr-peak-up" style="font-size:14px;color:#22c55e">0 B/s</div></div>
+            <div id="tr-peak-up" style="font-size:14px;color:var(--green)">0 B/s</div></div>
           <div><div style="color:var(--muted)">${t('net.peakDown')}</div>
-            <div id="tr-peak-down" style="font-size:14px;color:#60a5fa">0 B/s</div></div>
+            <div id="tr-peak-down" style="font-size:14px;color:var(--blue)">0 B/s</div></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
-          <span id="tr-status" class="hint" style="margin:0;flex:1">${t('common.connecting')}</span>
+          <span id="tr-status" class="hint" style="margin:0;flex:1" role="status" aria-live="polite">${t('common.connecting')}</span>
           <button class="btn ghost" id="btn-tr-reset" style="width:auto;margin:0;padding:6px 12px;font-size:12px;border-radius:8px">${t('net.resetPeak')}</button>
         </div>
       </div>
       <div class="card" style="padding:10px">
-        <canvas id="tr-canvas" style="width:100%;height:160px;display:block;border-radius:8px;background:#0f0f16"></canvas>
+        <!-- canvas 默认对读屏是「空白」：加 role="img" + 一句说明它画的是什么。
+             具体数值在上方「当前上行 / 当前下行」，所以这里只描述图表本身，
+             不把每秒变化的数字塞进 aria-label（会变成持续播报）。 -->
+        <canvas id="tr-canvas" role="img"
+                aria-label="${esc(tf('net.trafficChart', '实时流量折线图：横轴最近 60 秒，纵轴速率；具体数值见上方当前上行与当前下行'))}"
+                style="width:100%;height:160px;display:block;border-radius:8px;background:var(--bg)"></canvas>
         <div class="hint" style="display:flex;justify-content:space-between;margin-top:8px">
-          <span><span style="color:#22c55e">■</span> ${t('net.up')}</span>
-          <span><span style="color:#3b82f6">■</span> ${t('net.down')}</span>
+          <span><span style="color:var(--green)" aria-hidden="true">■</span> ${t('net.up')}</span>
+          <span><span style="color:var(--blue-strong)" aria-hidden="true">■</span> ${t('net.down')}</span>
           <span>${t('net.last60s')}</span>
         </div>
       </div>`;
@@ -760,10 +825,14 @@
 
     ctx.clearRect(0, 0, w, h);
 
-    // 网格 + 纵轴刻度
-    ctx.strokeStyle = 'rgba(38,38,58,.9)';
+    // 网格 + 纵轴刻度。canvas 认不了 var()，先解析成真实颜色 ——
+    // 这样切主题时网格线跟着 --border 走，不会再是三套主题同一个颜色。
+    const colBorder = cssVar('--border', '#2e2e42');
+    const colMuted = cssVar('--muted', '#8a8aa0');
+    const colBg = cssVar('--bg', '#0a0a0f');
+    ctx.strokeStyle = colBorder;
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#5a5a72';
+    ctx.fillStyle = colMuted;
     ctx.font = '10px ui-monospace, Menlo, monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -793,8 +862,9 @@
       ctx.lineTo(padL, padT + plotH);
       ctx.closePath();
       const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-      grad.addColorStop(0, color.replace(')', ',.22)').replace('rgb', 'rgba'));
-      grad.addColorStop(1, 'rgba(15,15,22,0)');
+      grad.addColorStop(0, withAlpha(color, .22));
+      // 渐变收口用画布底色，而不是写死的深灰值，否则纯黑主题下会透出一块浅底
+      grad.addColorStop(1, withAlpha(colBg, 0));
       ctx.fillStyle = grad;
       ctx.fill();
     }
@@ -807,8 +877,8 @@
       ctx.stroke();
     }
 
-    const UP = 'rgb(34,197,94)';
-    const DOWN = 'rgb(59,130,246)';
+    const UP = cssVar('--green', '#22c55e');
+    const DOWN = cssVar('--blue-strong', '#3b82f6');
     // 先画两块渐变底色，再把两条线叠在最上面，避免后画的填充压暗先画的线
     fill(trafficState.up, UP);
     fill(trafficState.down, DOWN);
@@ -816,7 +886,7 @@
     stroke(trafficState.down, DOWN);
 
     // 横轴时间标记
-    ctx.fillStyle = '#5a5a72';
+    ctx.fillStyle = colMuted;
     ctx.font = '10px ui-monospace, Menlo, monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
@@ -847,13 +917,13 @@
   function connectTraffic() {
     const myGen = gen;
     if (trafficState.sock) { closeSocket(trafficState.sock); trafficState.sock = null; }
-    trafficSetStatus(t('common.connecting'), '#8a8aa0');
+    trafficSetStatus(t('common.connecting'), 'var(--muted)');
 
     let ws;
     try {
       ws = openWS('/traffic');
     } catch (e) {
-      trafficSetStatus(t('net.cannotConnect', e.message), '#ef4444');
+      trafficSetStatus(t('net.cannotConnect', e.message), 'var(--red)');
       return;
     }
     trafficState.sock = ws;
@@ -861,7 +931,7 @@
     ws.onopen = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
       trafficState.attempts = 0;
-      trafficSetStatus(t('net.trafficConnected'), '#22c55e');
+      trafficSetStatus(t('net.trafficConnected'), 'var(--green)');
     };
 
     ws.onmessage = function (ev) {
@@ -884,19 +954,19 @@
 
     ws.onerror = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
-      trafficSetStatus(t('net.reconnecting'), '#ef4444');
+      trafficSetStatus(t('net.reconnecting'), 'var(--red)');
     };
 
     ws.onclose = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
       trafficState.sock = null;
       if (trafficState.attempts >= 3) {
-        trafficSetStatus(t('net.trafficDisconnected'), '#ef4444');
+        trafficSetStatus(t('net.trafficDisconnected'), 'var(--red)');
         toast(t('net.trafficConnFailed'), 3000);
         return;
       }
       trafficState.attempts++;
-      trafficSetStatus(t('net.trafficReconnect', trafficState.attempts), '#f59e0b');
+      trafficSetStatus(t('net.trafficReconnect', trafficState.attempts), 'var(--amber)');
       if (trafficState.retryTimer) clearTimeout(trafficState.retryTimer);
       trafficState.retryTimer = setTimeout(() => {
         trafficState.retryTimer = null;
@@ -961,13 +1031,19 @@
   ];
 
   function netTabBar(active) {
-    return '<div style="display:flex;gap:6px;margin-bottom:10px">' + NET_TABS.map((def) => {
+    // role="tablist" / "tab"：四个页签是「同一组内容的不同视图」，光靠按钮文字
+    // 加颜色，读屏用户不知道当前在哪个视图；aria-selected 会读成「已选中」。
+    return '<div role="tablist" aria-label="' + esc(tf('net.tabs', '状态页视图')) + '"'
+      + ' style="display:flex;gap:6px;margin-bottom:10px">' + NET_TABS.map((def) => {
       const on = def.key === active;
-      return '<button data-net-tab="' + def.key + '"' +
+      return '<button type="button" role="tab" data-net-tab="' + def.key + '"'
+        + ' id="net-tab-' + def.key + '"'
+        + ' aria-selected="' + (on ? 'true' : 'false') + '"'
+        + ' aria-controls="net-panel"' +
         ' style="flex:1;padding:9px 4px;border-radius:10px;font-size:12px;border:1px solid ' +
-        (on ? '#6366f1' : '#26263a') + ';background:' + (on ? 'rgba(99,102,241,.20)' : '#15151d') +
-        ';color:' + (on ? '#c7d2fe' : '#8a8aa0') + '">' +
-        '<span style="display:block;font-size:15px;line-height:1.2">' + def.icon + '</span>' + t(def.labelKey) + '</button>';
+        (on ? 'var(--accent-base)' : 'var(--border)') + ';background:' + (on ? 'var(--accent-soft-2)' : 'var(--card)') +
+        ';color:' + (on ? 'var(--accent-text-2)' : 'var(--muted)') + '">' +
+        '<span aria-hidden="true" style="display:block;font-size:15px;line-height:1.2">' + def.icon + '</span>' + t(def.labelKey) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -989,10 +1065,15 @@
     if (NET_TABS.every((def) => def.key !== which)) which = 'connections';
     tab = which;
     const bar = netTabBar(which);
-    if (which === 'connections') return bar + renderConnections();
-    if (which === 'rules') return bar + renderRules();
-    if (which === 'logs') return bar + renderLogs();
-    return bar + renderTraffic();
+    // 内容包一层 tabpanel：role="tab" 的 aria-controls 必须指到一个真实元素，
+    // 否则「已选中」和「控制了哪块内容」是断的。包一层 div 不影响布局
+    // （里面的卡片都按 id / class 定位，没有依赖父级是 <main>）。
+    const panel = '<div id="net-panel" role="tabpanel" tabindex="0"'
+      + ' aria-labelledby="net-tab-' + which + '">';
+    if (which === 'connections') return bar + panel + renderConnections() + '</div>';
+    if (which === 'rules') return bar + panel + renderRules() + '</div>';
+    if (which === 'logs') return bar + panel + renderLogs() + '</div>';
+    return bar + panel + renderTraffic() + '</div>';
   }
 
   function bind(which) {

@@ -4,6 +4,8 @@
 
   // i18n 取词：i18n.js 没加载时退回 key 本身，页面不至于白屏
   const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+  // 缺 key 时用中文兜底：本轮新加的 aria-label 文案 i18n.js 里还没有 key
+  const tf = (k, fb, ...a) => (window.OCApp && window.OCApp.tf) ? window.OCApp.tf(k, fb, ...a) : fb;
 
   let openGroup = null;
   let loading = false;
@@ -52,11 +54,27 @@
 
   function delaySpan(name, group) {
     const v = delayView(name);
-    const style = 'font-size:12px;flex-shrink:0;min-width:38px;text-align:right;color:'
-      + (v.color || 'inherit');
-    return '<span class="delay" data-delay-for="' + window.OCApp.esc(name)
-      + '" data-group="' + window.OCApp.esc(group)
-      + '" style="' + style + '">' + v.text + '</span>';
+    const esc = window.OCApp.esc;
+    // 延迟区域本身是「点一下测这个节点」的按钮，不能只显示一个数字：
+    // 纯 <span> 加 click 对 TalkBack 是不可见的，而且读出来只有「12ms」，
+    // 用户不知道点它能测速。改成 <button> + 说明动作的 aria-label。
+    const label = tf('proxy.testNodeDelay', '测 {0} 的延迟，当前 {1}', name, v.text);
+    return '<button type="button" class="delay" data-delay-for="' + esc(name)
+      + '" data-group="' + esc(group) + '"'
+      + ' aria-label="' + esc(label) + '"'
+      + ' style="color:' + (v.color || 'inherit') + '">' + v.text + '</button>';
+  }
+
+  // 收藏星。纯符号按钮必须带节点名，否则一屏几十个「收藏」，
+  // 读屏用户没法知道这个星属于哪个节点。
+  function favBtn(name, groupName) {
+    const esc = window.OCApp.esc;
+    const on = isFav(name);
+    const label = (on ? t('proxy.unfavorite') : t('proxy.favorite')) + ' ' + name;
+    return '<button type="button" class="fav' + (on ? ' on' : '') + '"'
+      + ' data-fav="' + esc(name) + '" data-group="' + esc(groupName) + '"'
+      + ' aria-label="' + esc(label) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
+      + (on ? '★' : '☆') + '</button>';
   }
 
   /* ---------- 切节点状态反馈 ---------- */
@@ -115,6 +133,13 @@
       if (row.getAttribute('data-group') !== group) continue;
       const on = row.getAttribute('data-node') === node;
       row.classList.toggle('sel', on);
+      // aria-current 跟着选中态走：光靠 .sel 的背景色，读屏用户不知道
+      // 哪个是「当前节点」（视觉上还有一颗 ✓，但那颗 ✓ 是 aria-hidden 的）。
+      const nm = row.querySelector('.nm');
+      if (nm) {
+        if (on) nm.setAttribute('aria-current', 'true');
+        else nm.removeAttribute('aria-current');
+      }
       const tick = row.querySelector('.tick');
       if (on && !tick) {
         const tickEl = document.createElement('span');
@@ -224,28 +249,45 @@
         </div>
       `;
 
-      const cards = oc().proxies.map((g) => {
+      const cards = oc().proxies.map((g, gi) => {
         const isOpen = openGroup === g.name;
         const busy = !!oc().testingGroups[g.name];
+        // aria-controls 要指向「被它展开的那块内容」。组名带 emoji 和空格，
+        // 不能直接当 id 用（CSS 选择器 / URL 都会出问题），用序号最稳。
+        const nodeId = 'pg-nodes-' + gi;
         return `
           <div class="card">
             <div class="group ${isOpen ? 'open' : ''}" data-group="${window.OCApp.esc(g.name)}">
-              <div class="info">
-                <div class="name">${window.OCApp.esc(g.name)}</div>
-                <div class="now">${window.OCApp.esc(g.now)} · ${t('proxy.nodeCount', g.all.length)}</div>
-              </div>
-              <span class="group-test" data-group-test="${window.OCApp.esc(g.name)}" title="${t('proxy.testGroup')}" style="flex-shrink:0;margin-left:10px;padding:2px 6px;font-size:14px;line-height:1;cursor:pointer;user-select:none;opacity:${busy ? '.5' : '.8'}">${busy ? '···' : '⚡'}</span>
-              <div class="chev">▶</div>
+              <!-- 组头：整行可点是 .group 的 click，但真正对读屏暴露的是这个
+                   <button>。为什么不能把 .group 本身做成按钮：里面还有 ⚡
+                   这个独立动作，按钮里套按钮非法，而且 role="button" 会把
+                   子元素全变 presentational，⚡ 会从无障碍树里消失。 -->
+              <button type="button" class="group-main"
+                      aria-expanded="${isOpen ? 'true' : 'false'}" aria-controls="${nodeId}">
+                <span class="info">
+                  <span class="name">${window.OCApp.esc(g.name)}</span>
+                  <span class="now">${window.OCApp.esc(g.now)} · ${t('proxy.nodeCount', g.all.length)}</span>
+                </span>
+              </button>
+              <!-- ⚡ 只有字形，可读名称靠 aria-label；忙的时候 disabled，
+                   而不是只把透明度调低（禁用态对读屏也是「不可操作」） -->
+              <button type="button" class="group-test" data-group-test="${window.OCApp.esc(g.name)}"
+                      aria-label="${window.OCApp.esc(tf('proxy.testGroup', '测全组延迟'))}"
+                      ${busy ? ' disabled' : ''}>${busy ? '···' : '⚡'}</button>
+              <!-- ▶ 纯装饰：展开态由 aria-expanded 表达，字形不该被读出来 -->
+              <span class="chev" aria-hidden="true">▶</span>
             </div>
-            <div class="nodes ${isOpen ? 'show' : ''}">
+            <div class="nodes ${isOpen ? 'show' : ''}" id="${nodeId}">
               ${g.all.map((n) => `
                 <div class="node ${n === g.now ? 'sel' : ''}" data-node="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}">
-                  <span class="nm">${window.OCApp.esc(n)}</span>
+                  <!-- 节点名做成按钮：整行是 div（里面还有收藏 / 延迟两个按钮，
+                       不能整行做按钮），「点名字切节点」必须单独可聚焦 -->
+                  <button type="button" class="nm"${n === g.now ? ' aria-current="true"' : ''}>${window.OCApp.esc(n)}${n === g.now ? '<span class="sr-only">' + window.OCApp.esc(tf('proxy.currentNode', '（当前节点）')) + '</span>' : ''}</button>
                   <span class="node-right" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                     ${delaySpan(n, g.name)}
-                    <span class="fav ${isFav(n) ? 'on' : ''}" data-fav="${window.OCApp.esc(n)}" data-group="${window.OCApp.esc(g.name)}" title="${isFav(n) ? t('proxy.unfavorite') : t('proxy.favorite')}" style="cursor:pointer;font-size:16px;line-height:1;padding:2px 4px;color:${isFav(n) ? '#fbbf24' : '#6b7280'}">${isFav(n) ? '★' : '☆'}</span>
+                    ${favBtn(n, g.name)}
                     <span class="sw" data-sw-for="${window.OCApp.esc(n)}" data-sw-group="${window.OCApp.esc(g.name)}"></span>
-                    ${n === g.now ? '<span class="tick">✓</span>' : ''}
+                    ${n === g.now ? '<span class="tick" aria-hidden="true">✓</span>' : ''}
                   </span>
                 </div>
               `).join('')}
@@ -305,6 +347,16 @@
           const g = el.getAttribute('data-group');
           openGroup = openGroup === g ? null : g;
           window.OCApp.reload();
+          // reload() 重建了整页，刚被点的组头按钮也换了一个 DOM 节点，
+          // 焦点会掉到 body。重新落到新的组头上 —— 否则读屏用户每展开
+          // 一个组就得从页首重新找位置。
+          const heads = document.querySelectorAll('.group[data-group]');
+          for (let i = 0; i < heads.length; i++) {
+            if (heads[i].getAttribute('data-group') !== g) continue;
+            const btn = heads[i].querySelector('.group-main');
+            if (btn) { try { btn.focus(); } catch (e) { /* ignore */ } }
+            break;
+          }
         });
       });
 

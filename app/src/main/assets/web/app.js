@@ -119,6 +119,21 @@
     return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0];
   }
 
+  // 缺 key 时的兜底文案。
+  //
+  // 为什么需要它：本轮无障碍改造新增的 aria-label 里有几条 i18n.js 还没有对应
+  // key（common.close / proxy.nodeBar 等）。按本轮约定「不改 i18n.js，缺 key 报给
+  // 上游」，先用 tf() 兜住中文 —— key 补上之后这里自动变成翻译，不用再改代码
+  // （和 page-settings.js 里的 tf() 是同一个思路）。
+  function tf(key, fallback) {
+    const args = Array.prototype.slice.call(arguments, 2);
+    const v = window.OCI18n ? window.OCI18n.t.apply(null, [key].concat(args)) : key;
+    if (v !== key) return v;
+    return String(fallback).replace(/\{(\d+)\}/g, function (m, i) {
+      return args[i] !== undefined ? String(args[i]) : m;
+    });
+  }
+
   let toastTimer = null;
   function toast(msg, ms) {
     const el = $('#toast');
@@ -127,6 +142,51 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), ms || 1800);
+  }
+
+  /* ---------- 无障碍：播报通道 ----------
+   *
+   * TalkBack 不会自己读 toast：toast 只是 opacity 淡入，不是 live region，
+   * 屏幕阅读器当它是一段静止文字，不会主动开口。
+   *
+   * 所以这里挂两个常驻 live region，所有「用户操作之后的状态变化」都往里写：
+   *   polite    —— 切换成功、收藏这类「不着急，读完手头这句再说」
+   *   assertive —— 切换失败这类「必须马上打断」的错误
+   *
+   * 为什么不在 index.html 里写死：本轮允许改的文件里没有 index.html，
+   * 所以由 app.js 在启动时创建（和节点面板挂 body 下是同一个做法）。
+   * 元素挂在 body 末尾、visual 上不可见（.sr-only），只负责被读出来。
+   */
+  let srPolite = null;
+  let srAssertive = null;
+  let srFlip = false;
+
+  function ensureLiveRegions() {
+    if (srPolite && srAssertive && document.body.contains(srPolite)) return;
+    if (!document.body) return;
+    const mk = function (id, live, role) {
+      const el = document.createElement('div');
+      el.id = id;
+      el.className = 'sr-only';
+      el.setAttribute('aria-live', live);
+      el.setAttribute('aria-atomic', 'true');
+      el.setAttribute('role', role);
+      document.body.appendChild(el);
+      return el;
+    };
+    srPolite = mk('sr-status', 'polite', 'status');
+    srAssertive = mk('sr-alert', 'assertive', 'alert');
+  }
+
+  // 连续两次写同样的文字，TalkBack 不会重复读（DOM 没变）。
+  // 末尾交替加一个零宽空格，让它每次都「变了」，连点两个节点也能各读一次。
+  function announce(msg, assertive) {
+    if (!msg) return;
+    ensureLiveRegions();
+    const el = assertive ? srAssertive : srPolite;
+    if (!el) return;
+    srFlip = !srFlip;
+    el.textContent = msg + (srFlip ? '\u200B' : '');
   }
 
   function fmtBytes(n) {
@@ -618,6 +678,8 @@
     if (opts.onSwitch) {
       try { opts.onSwitch(group, node, 'switching'); } catch (e) { /* 反馈失败不该阻断切换 */ }
     }
+    // 「切换中」用 polite：它是个进行态，不该打断读屏正在读的节点名
+    announce(tf('proxy.switchingTo', '正在切换到 {0}', node), false);
     return api('/proxies/' + encodeURIComponent(group), {
       method: 'PUT',
       body: { name: node },
@@ -628,6 +690,7 @@
       // 旧节点的延迟值仍然有效（同一台机器上测的），不清
       renderNodeBar();
       if (panel.open) renderPanel();
+      announce(tf('proxy.switchedTo', '已切换到 {0}', node), false);
       if (opts.onSwitch) {
         try { opts.onSwitch(group, node, 'switched', t('proxy.switched')); } catch (e) { /* ignore */ }
       }
@@ -645,6 +708,8 @@
       return true;
     }, function (e) {
       if (ep !== OCData.epoch) return false;
+      // 失败用 assertive：这是「你刚才的操作没成」，必须马上打断
+      announce(t('common.switchFailed', (e && e.message) || t('common.unknownError')), true);
       if (opts.onSwitch) {
         try { opts.onSwitch(group, node, 'failed', t('proxy.switchFailedBadge')); } catch (err) { /* ignore */ }
       }
@@ -671,13 +736,19 @@
   function renderNodeBar() {
     const el = document.getElementById('node-bar');
     if (!el) return;
+    // aria-controls 说清它控制的是哪个元素；aria-expanded 说清现在开着没有。
+    // 只有 aria-haspopup="dialog" 不够 —— 它只回答「点了会弹出对话框吗」，
+    // 不回答「现在这个对话框开着吗」（面板打开时节点条仍然可见可点）。
+    el.setAttribute('aria-controls', 'node-panel');
+    el.setAttribute('aria-expanded', panel.open ? 'true' : 'false');
     const g = currentGroup();
     const name = currentNode();
     if (!g || !name) {
       // 没配置 / 没拿到策略组：说清是哪种，不装绿点（P4：绿点只表示「配过地址」）
       el.classList.remove('ready');
       el.innerHTML = '<span class="nb-name">' + esc(t('common.noRouter')) + '</span>'
-        + '<span class="nb-chev">▾</span>';
+        + '<span class="nb-chev" aria-hidden="true">▾</span>';
+      el.setAttribute('aria-label', tf('proxy.nodeBarEmpty', '还没配置路由器。打开节点选择面板'));
       return;
     }
     const v = delayView(name);
@@ -689,7 +760,11 @@
     el.innerHTML =
       '<span class="nb-name">' + esc(name) + '</span>'
       + '<span class="nb-delay" style="color:' + (color || '') + '">' + delayText + '</span>'
-      + '<span class="nb-chev">▾</span>';
+      + '<span class="nb-chev" aria-hidden="true">▾</span>';
+    // 不能只靠按钮里的文字当名称：那样 TalkBack 会读成「香港 01 12ms 下箭头」。
+    // 拼成一句完整的动作描述，▾ 已经 aria-hidden 掉了。
+    el.setAttribute('aria-label', tf('proxy.nodeBarLabel',
+      '当前节点 {0}，延迟 {1}。打开节点选择面板', name, delayText));
   }
 
   // 节点条背后的数据：30 秒缓存，失败静默（顶栏不该弹 toast）
@@ -724,6 +799,9 @@
     wrap.id = 'node-panel';
     wrap.setAttribute('role', 'dialog');
     wrap.setAttribute('aria-modal', 'true');
+    // 对话框得有个名字。指到面板标题上（renderPanel 里给 .np-title 加 id），
+    // 否则 TalkBack 只会读「对话框」，用户不知道这是干什么的。
+    wrap.setAttribute('aria-labelledby', 'np-title');
     document.body.appendChild(wrap);
     panel.el = wrap;
     // 点遮罩关闭（点面板本体不关：事件在 sheet 上 stopPropagation）
@@ -734,11 +812,20 @@
     panelMount();
     panel.open = true;
     panel.q = '';
-    panel.lastFocus = document.activeElement;
+    // 记住「打开前焦点在哪」，关掉时还回去。
+    // 兜底到节点条：用 openNodePanel() 编程式打开时 activeElement 是 body，
+    // 把焦点还给 body 等于没还（读屏用户会掉到页首）。
+    panel.lastFocus = (document.activeElement && document.activeElement !== document.body)
+      ? document.activeElement
+      : document.getElementById('node-bar');
     renderPanel();
     lockScroll();
+    syncNodeBarExpanded();
     const input = document.getElementById('np-search');
     if (input) { try { input.focus(); } catch (e) { /* ignore */ } }
+    // 打开本身也算一次状态变化：告诉读屏「节点选择面板打开了」，
+    // 否则只把焦点挪进搜索框，用户不知道多了一个模态层。
+    announce(tf('proxy.panelOpened', '节点选择面板已打开'), false);
     // 数据 + 自动测速都在 promise 里跑，不阻塞打开动画
     loadProxies(true).then(function () {
       renderPanel();
@@ -756,9 +843,24 @@
     if (panel.el && panel.el.parentNode) panel.el.parentNode.removeChild(panel.el);
     panel.el = null;
     panel.sheet = null;
-    const back = panel.lastFocus;
+    // 焦点回退：正常情况回到打开前聚焦的元素（就是节点条）。
+    // 但节点条可能被 render() 重建过（例如切节点后的延迟 reload），那时
+    // lastFocus 已经不在文档里了 —— 兜底回 #node-bar，别让焦点掉到 body。
+    let back = panel.lastFocus;
+    if (!back || back === document.body || !document.contains(back)) {
+      back = document.getElementById('node-bar');
+    }
     panel.lastFocus = null;
     if (back && back.focus) { try { back.focus(); } catch (e) { /* ignore */ } }
+    syncNodeBarExpanded();
+    announce(tf('proxy.panelClosed', '节点选择面板已关闭'), false);
+  }
+
+  // 节点条上的 aria-expanded 跟面板状态对齐。节点条可能被 render() 重建，
+  // 所以每次都现取元素，不缓存。
+  function syncNodeBarExpanded() {
+    const bar = document.getElementById('node-bar');
+    if (bar) bar.setAttribute('aria-expanded', panel.open ? 'true' : 'false');
   }
 
   // 面板自己锁滚动：不共用 onboarding 的 LOCK_ATTR —— 引导层和面板同时开时
@@ -787,12 +889,27 @@
   function npNodeRow(name, group) {
     const v = delayView(name);
     const sel = group.now === name;
+    const fav = isFav(name);
+    // 星标的可读名称必须带上节点名：否则一屏几十个「收藏」按钮，
+    // TalkBack 用户根本不知道自己在给哪个节点加星。
+    const favLabel = (fav ? t('proxy.unfavorite') : t('proxy.favorite')) + ' ' + name;
+    // 整行是 div、里面还有收藏按钮，所以**不能**把整行做成 <button>：
+    // 按钮里再套按钮是非法结构，而且 role="button" 会把所有子元素变成
+    // presentational —— 收藏按钮会直接从无障碍树里消失。
+    // 于是「点名字 = 切节点」单独做成按钮，行本身只当容器。
     return '<div class="np-node' + (sel ? ' sel' : '') + '" data-np-node="' + esc(name) + '">'
-      + '<span class="np-nm">' + esc(name) + '</span>'
+      + '<button type="button" class="np-nm" data-np-pick="' + esc(name) + '"'
+      + (sel ? ' aria-current="true"' : '') + '>' + esc(name)
+      // aria-current 在部分 WebView / 读屏组合里不会被念出来，再补一句可见文本
+      // 里的隐藏说明，保证「哪个是当前节点」一定读得到。
+      + (sel ? '<span class="sr-only">' + esc(tf('proxy.currentNode', '（当前节点）')) + '</span>' : '')
+      + '</button>'
       + '<span class="np-delay" style="color:' + (v.color || '') + '">' + v.text + '</span>'
-      + '<span class="np-fav" data-np-fav="' + esc(name) + '" data-np-group="' + esc(group.name) + '">'
-      + (isFav(name) ? '★' : '☆') + '</span>'
-      + (sel ? '<span class="np-tick">✓</span>' : '')
+      + '<button type="button" class="np-fav' + (fav ? ' on' : '') + '" data-np-fav="' + esc(name) + '"'
+      + ' data-np-group="' + esc(group.name) + '"'
+      + ' aria-label="' + esc(favLabel) + '" aria-pressed="' + (fav ? 'true' : 'false') + '">'
+      + (fav ? '★' : '☆') + '</button>'
+      + (sel ? '<span class="np-tick" aria-hidden="true">✓</span>' : '')
       + '</div>';
   }
 
@@ -832,10 +949,16 @@
 
     panel.el.innerHTML =
       '<div class="np-sheet" role="document">'
-      + '<div class="np-head"><div class="np-title">' + esc(T_SELECT_NODE()) + '</div>'
-      + '<button class="np-x" data-np-close aria-label="close">✕</button></div>'
-      + '<div class="np-searchbar"><span class="np-ic">🔍</span>'
-      + '<input id="np-search" type="search" placeholder="' + esc(T_SEARCH_NODE()) + '" value="' + esc(panel.q) + '"></div>'
+      + '<div class="np-head"><div class="np-title" id="np-title">' + esc(T_SELECT_NODE()) + '</div>'
+      // ✕ 只有字形没有文字，可读名称全靠 aria-label。原来写死英文 "close"，
+      // 中文界面下 TalkBack 会读英文 —— 改成走语言包（缺 key 时 tf 兜中文）。
+      + '<button type="button" class="np-x" data-np-close aria-label="'
+      + esc(tf('common.close', '关闭')) + '">✕</button></div>'
+      + '<div class="np-searchbar"><span class="np-ic" aria-hidden="true">🔍</span>'
+      // placeholder 不是 label：一输入内容 placeholder 就没了，读屏也就失去了
+      // 这个输入框的用途说明。aria-label 常驻，两种状态都有名字。
+      + '<input id="np-search" type="search" aria-label="' + esc(T_SEARCH_NODE()) + '"'
+      + ' placeholder="' + esc(T_SEARCH_NODE()) + '" value="' + esc(panel.q) + '"></div>'
       + '<div class="np-list">' + body + '</div>'
       + '<div class="np-foot">'
       + '<button class="btn ghost np-test" data-np-test' + (busy ? ' disabled' : '') + '>'
@@ -889,14 +1012,47 @@
     }
 
     bindPanelRows();
+    bindPanelKeys();
+  }
+
+  // Esc 关闭 + Tab 焦点陷阱。
+  // 移动端少有人按 Esc，但 TalkBack 用户会外接键盘，而且「返回键」在
+  // WebView 里也常走 keydown。焦点陷阱是模态框的硬要求：不困住的话，
+  // Tab 会跑到面板后面的页面上，而那一层被遮罩挡住了、用户看不见也点不到。
+  function bindPanelKeys() {
+    if (panel.keyBound) return;
+    panel.keyBound = true;
+    document.addEventListener('keydown', function (ev) {
+      if (!panel.open) return;
+      if (ev.key === 'Escape' || ev.key === 'Esc') {
+        ev.preventDefault();
+        closePanel();
+        return;
+      }
+      if (ev.key !== 'Tab' || !panel.sheet) return;
+      const focusables = panel.sheet.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])');
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }, true);
   }
 
   // 节点行 / 收藏星：每次重渲染列表后都要重新绑（不用事件委托，和 page-proxy 一致）
   function bindPanelRows() {
     if (!panel.sheet) return;
-    panel.sheet.querySelectorAll('[data-np-node]').forEach(function (el) {
+    // 绑在节点名按钮上（不是整行）：行里还有收藏按钮，整行绑会把收藏的点击
+    // 也当成切节点（现在靠 stopPropagation 挡着，但绑在按钮上更不容易出错）。
+    panel.sheet.querySelectorAll('[data-np-pick]').forEach(function (el) {
       el.addEventListener('click', function () {
-        const node = el.getAttribute('data-np-node');
+        const node = el.getAttribute('data-np-pick');
         const g = currentGroup();
         if (!g || !node) return;
         closePanel();
@@ -1284,6 +1440,12 @@
     currentPage = null;
     view = v;
     render();
+    // 切 tab 后把焦点移到新页面主体：导航按钮在 render() 里被整个重建，
+    // 原来的焦点元素已经不在文档里，浏览器会把焦点丢回 body ——
+    // 读屏用户得从页首重新摸一遍才知道换了页。
+    // tabindex="-1"：能被 JS 聚焦，但不进 Tab 序列。
+    const main = document.querySelector('main');
+    if (main) { try { main.focus(); } catch (e) { /* ignore */ } }
   }
 
   function render() {
@@ -1310,14 +1472,14 @@
       <header>
         <h1>${esc(t('app.title'))}</h1>
         <button id="node-bar" type="button" aria-haspopup="dialog">
-          <span class="nb-name">${esc(t('common.loading'))}</span><span class="nb-chev">▾</span>
+          <span class="nb-name">${esc(t('common.loading'))}</span><span class="nb-chev" aria-hidden="true">▾</span>
         </button>
       </header>
       <div id="pull-indicator">
         <div class="pull-arrow">↓</div>
         <div class="pull-label">${esc(t('pull.idle'))}</div>
       </div>
-      <main>${body}</main>
+      <main tabindex="-1">${body}</main>
       <nav>
         ${navBtn('proxy', '⚡', t('nav.proxy'))}
         ${navBtn('net', '📊', t('nav.net'))}
@@ -1370,7 +1532,10 @@
   function navBtn(key, icon, label) {
     // label 统一 esc：语言包约定是纯文本（i18n.js 顶部有写），
     // 万一以后有人塞了 HTML，转义掉也比把导航栏撑坏强。
-    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}" onclick="window.__ocNav('${key}')"><span class="ic">${icon}</span>${esc(label)}</button>`;
+    // aria-current="page" 让读屏说出「当前页」，光靠 .on 的颜色/下划线
+    // 对 TalkBack 是不可见的（WCAG 1.4.1 也不允许只靠颜色传达状态）。
+    // 图标 aria-hidden：emoji 没有稳定的读音，读出来只是噪音。
+    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}"${view === key ? ' aria-current="page"' : ''} onclick="window.__ocNav('${key}')"><span class="ic" aria-hidden="true">${icon}</span>${esc(label)}</button>`;
   }
 
   // 内联 onclick 用：部分 ROM 的 WebView 上 addEventListener 绑的 click 不触发
@@ -1449,6 +1614,10 @@
     get view() { return view; },
     // i18n：页面统一从这里取词 / 切语言（i18n.js 未加载时退回 key 本身）
     t: function () { return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0]; },
+    // 缺 key 时用中文兜底（新增的 aria-label 文案先靠它，等 i18n.js 补 key）
+    tf: tf,
+    // 往 live region 里写一句（页面里的状态变化也走这里，统一 polite/assertive）
+    announce: announce,
     setLang: function (l) { if (window.OCI18n) window.OCI18n.setLang(l); },
     currentLang: function () { return window.OCI18n ? window.OCI18n.currentLang() : 'zh-CN'; },
     // 主题 / 按钮风格：设置页的外观卡片用它们读写（见 page-settings.js）
@@ -1533,6 +1702,18 @@
   /* ---------- 启动 ---------- */
   bindPull();
   watchTheme();
+  // 无障碍：常驻 live region + 让 toast 可被读屏主动朗读。
+  // 放在启动处，保证首帧之后任何 toast / announce 都有地方可写。
+  ensureLiveRegions();
+  (function () {
+    const toastEl = document.getElementById('toast');
+    if (!toastEl) return;
+    // toast 是「操作结果反馈」，用 polite；失败类错误另走 assertive 通道，
+    // 否则一条「断开全部连接」的成功提示会把正在读的节点名打断。
+    toastEl.setAttribute('role', 'status');
+    toastEl.setAttribute('aria-live', 'polite');
+    toastEl.setAttribute('aria-atomic', 'true');
+  })();
   // 先渲染（顶栏先出现，别让首屏空着），再异步补节点条数据：
   // 节点条自己会在数据到达后重绘，不阻塞首帧。
   refreshRouters().then(render);

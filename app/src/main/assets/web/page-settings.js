@@ -358,7 +358,7 @@
       const routerList = routers.map(function (r) {
         const isActive = r.id === activeId;
         return `
-          <div style="padding:10px 12px;border-radius:10px;background:${isActive ? 'rgba(99,102,241,.18)' : 'var(--card2)'};margin-bottom:8px">
+          <div style="padding:10px 12px;border-radius:10px;background:${isActive ? 'var(--accent-soft)' : 'var(--card2)'};margin-bottom:8px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px">
               <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${window.OCApp.esc(r.displayName || r.name || r.host)}</div>
               ${isActive ? '<span style="font-size:11px;color:var(--green);flex-shrink:0">' + t('common.current') + '</span>' : ''}
