@@ -25,7 +25,12 @@ data class NodeStatus(
     val group: String = "",
     val up: Long = 0L,
     val down: Long = 0L,
-    val extra: String = ""
+    val extra: String = "",
+    /**
+     * 故障自愈的提示文案（比如「节点 香港01 不可用，已切到 日本01」）。
+     * 非空时顶掉正文里的「当前节点：xxx」，过期由 NodeMonitorService 负责清。
+     */
+    val notice: String = ""
 )
 
 /**
@@ -43,6 +48,10 @@ object NodeNotification {
     const val ACTION_SWITCH = "com.flykhan.openclash.action.SWITCH_NODE"
     const val ACTION_SPEEDTEST = "com.flykhan.openclash.action.SPEEDTEST"
     const val ACTION_STOP = "com.flykhan.openclash.action.STOP_MONITOR"
+
+    /** 设置页改了「故障自愈」开关 → 通知常驻服务里的守卫跟着启停 */
+    const val ACTION_FAILOVER_CHANGED = "com.flykhan.openclash.action.FAILOVER_CHANGED"
+    const val EXTRA_FAILOVER_ENABLED = "failover_enabled"
 
     /** groups() 结果缓存有效期，避免每次点击都拉一次全量 /proxies */
     private const val CACHE_TTL_MS = 30_000L
@@ -209,10 +218,12 @@ object NodeNotification {
      */
     fun build(context: Context, status: NodeStatus): Notification {
         val nodeText = status.node.ifBlank { "未获取到节点" }
+        // 自愈提示优先：用户最想知道的是「刚才发生了什么」，而不是当前挂着哪个节点
+        val contentText = status.notice.ifBlank { "当前节点：$nodeText" }
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("OC 面板")
-            .setContentText("当前节点：$nodeText")
+            .setContentText(contentText)
             .setSubText(speedLine(status))
             .setContentIntent(openAppIntent(context))
             .setOngoing(true)

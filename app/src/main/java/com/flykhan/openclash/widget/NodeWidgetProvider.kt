@@ -28,8 +28,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 摆出 `RouterProfile.favorites` 里的常用节点，点一下切过去。
  *
  * 几个刻意的取舍：
- *  - 不轮询（`updatePeriodMillis = 0`）。小组件没有推送通道，定时刷新最短
- *    30 分钟，对切节点毫无意义，只会白白唤醒网络。
+ *  - 轮询交给系统：`updatePeriodMillis = 1800000`（30 分钟，Android 的下限，
+ *    设更小会被直接忽略）。30 分钟对「刚切完节点」还是太粗，所以真正的
+ *    即时性靠 [WidgetRefresher] —— 切节点成功后由调用方主动发一次更新广播，
+ *    事件驱动补上轮询的粒度。轮询本身是兜底：App 没开、磁贴也没点时也能跟上。
+ *  - 不用 WorkManager：那要加依赖，而这里要的是「事件触发的一次刷新」，
+ *    不是「按周期跑后台任务」。
  *  - 网络动作全部跑在 `goAsync()` + IO 协程里，10 秒硬超时兜底，避免 ANR。
  *  - **先画缓存帧，再画网络帧**：命中缓存时秒开，内核慢也不会白屏。
  *  - 收藏列表 / 当前节点存在 SharedPreferences 里，**全局一份而不是每个
@@ -50,7 +54,9 @@ class NodeWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        // onUpdate 同样跑在主线程，必须走 goAsync，不能直接挂起
+        // onUpdate 同样跑在主线程，必须走 goAsync，不能直接挂起。
+        // 注意 refresh() 里**总是重新拉 groups()**，不读缓存当结果用 ——
+        // 缓存只用来画第一帧，避免白屏。
         runGuarded(context) {
             appWidgetIds.forEach { id ->
                 try {
@@ -60,6 +66,17 @@ class NodeWidgetProvider : AppWidgetProvider() {
                 }
             }
         }
+    }
+
+    /**
+     * 第一个小组件实例加上时立刻拉一次。
+     *
+     * 不等 30 分钟的轮询：用户刚把小组件拖上桌，看到的就该是实时数据。
+     * 这里发广播而不是直接 refresh，是为了和 onUpdate 走同一条代码路径。
+     */
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        refreshAll(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -173,7 +190,9 @@ class NodeWidgetProvider : AppWidgetProvider() {
                 status = Status.OK,
                 groupName = group.name,
                 nodeName = node,
-                delayMs = null
+                delayMs = null,
+                // 网络帧拿到了，这才是「数据新鲜度」的起点
+                lastUpdate = System.currentTimeMillis()
             )
             saveCache(context, ok)
             render(context, manager, widgetId, ok)
@@ -299,7 +318,9 @@ class NodeWidgetProvider : AppWidgetProvider() {
                 groupName = groupName,
                 nodeName = node,
                 delayMs = null,
-                favorites = favorites
+                favorites = favorites,
+                // 切换成功本身就是一次权威写入，缓存从此刻起是新的
+                lastUpdate = System.currentTimeMillis()
             )
             saveCache(context, done)
             render(context, manager, widgetId, done)
@@ -448,8 +469,24 @@ class NodeWidgetProvider : AppWidgetProvider() {
             sb.append(' ').append(context.getString(R.string.widget_fav_mark))
         }
         state.message?.takeIf { it.isNotBlank() }?.let { sb.append(" · ").append(it) }
+        // 挂在最尾：它是对整行数据的注解，不是节点名的一部分
+        if (isStale(state)) {
+            sb.append(" · ").append(context.getString(R.string.widget_stale_mark))
+        }
         return sb.toString()
     }
+
+    /**
+     * 这份数据是不是「旧」的。
+     *
+     * 判据：有节点名、记过时间戳、且距今超过 [STALE_AFTER_MS]。
+     * 时间戳只在**网络帧成功**或**切换成功**时刷新，所以它衡量的是
+     * 「内核里的真实状态有多久没被确认过」，而不是「小组件被画过几次」。
+     */
+    private fun isStale(state: WidgetState): Boolean =
+        state.nodeName.isNotBlank() &&
+            state.lastUpdate > 0L &&
+            System.currentTimeMillis() - state.lastUpdate >= STALE_AFTER_MS
 
     // ---------------------------------------------------------------------
     // PendingIntent
@@ -604,7 +641,8 @@ class NodeWidgetProvider : AppWidgetProvider() {
             favorites = p.getString(KEY_FAVORITES, "")
                 .orEmpty()
                 .split('\n')
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() },
+            lastUpdate = p.getLong(KEY_LAST_UPDATE, 0L)
         )
     }
 
@@ -616,6 +654,7 @@ class NodeWidgetProvider : AppWidgetProvider() {
             .putString(KEY_FAVORITES, state.favorites.joinToString("\n"))
         if (state.delayMs != null) editor.putInt(KEY_DELAY, state.delayMs)
         else editor.remove(KEY_DELAY)
+        if (state.lastUpdate > 0L) editor.putLong(KEY_LAST_UPDATE, state.lastUpdate)
         editor.apply()
     }
 
@@ -658,7 +697,9 @@ class NodeWidgetProvider : AppWidgetProvider() {
         val nodeName: String = "",
         val delayMs: Int? = null,
         val favorites: List<String> = emptyList(),
-        val message: String? = null
+        val message: String? = null,
+        /** 这份数据最后一次被内核确认的时间；0 表示还没拿到过网络帧 */
+        val lastUpdate: Long = 0L
     )
 
     private enum class Status { OK, UNCONFIGURED, UNREACHABLE, BUSY, ERROR }
@@ -682,9 +723,13 @@ class NodeWidgetProvider : AppWidgetProvider() {
         private const val KEY_NODE = "node"
         private const val KEY_DELAY = "delay"
         private const val KEY_FAVORITES = "favorites"
+        private const val KEY_LAST_UPDATE = "lastUpdate"
 
         private const val INVALID_ID = AppWidgetManager.INVALID_APPWIDGET_ID
         private const val TIMEOUT_MS = 10_000L
+
+        /** 超过这么久没被内核确认过，节点行尾挂一个「旧」 */
+        private const val STALE_AFTER_MS = 10 * 60_000L
 
         /** 刷新时测延迟的超时。太长会把 10 秒的 goAsync 预算吃光。 */
         private const val DELAY_TIMEOUT_MS = 4_000
@@ -719,22 +764,10 @@ class NodeWidgetProvider : AppWidgetProvider() {
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        /** 供外部（如调试页）主动触发一次全量刷新 */
-        fun refreshAll(context: Context) {
-            try {
-                val manager = AppWidgetManager.getInstance(context) ?: return
-                val ids = manager.getAppWidgetIds(
-                    ComponentName(context, NodeWidgetProvider::class.java)
-                )
-                if (ids.isEmpty()) return
-                val intent = Intent(context, NodeWidgetProvider::class.java).apply {
-                    action = ACTION_REFRESH
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
-                    setPackage(context.packageName)
-                }
-                context.sendBroadcast(intent)
-            } catch (_: Throwable) {
-            }
-        }
+        /**
+         * 供外部（切节点成功后、onEnabled）主动触发一次全量刷新。
+         * 实现放在 [WidgetRefresher]，这里只保留入口，避免两处逻辑分叉。
+         */
+        fun refreshAll(context: Context) = WidgetRefresher.refreshAll(context)
     }
 }

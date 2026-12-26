@@ -14,6 +14,8 @@
     <!-- 引号是为了保住前导空格，aapt2 默认会把它吃掉 -->
     <string name="widget_delay_format">" · %1$dms"</string>
     <string name="widget_fav_mark">✓</string>
+    <!-- 数据超过 10 分钟没刷新时挂在节点行尾，见 NodeWidgetProvider.isStale -->
+    <string name="widget_stale_mark">旧</string>
 
     <!-- 状态 -->
     <string name="widget_unconfigured">未配置，点击打开 App</string>

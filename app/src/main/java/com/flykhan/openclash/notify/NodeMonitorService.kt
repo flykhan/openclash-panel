@@ -26,6 +26,23 @@ import kotlinx.coroutines.withContext
  */
 class NodeMonitorService : Service() {
 
+    companion object {
+        /**
+         * 服务是否真的在前台跑着。
+         *
+         * 设置页的「故障自愈」开关要区分两种情况：服务在跑 → 直接发 intent 让
+         * 守卫跟着启停；服务没跑 → 只存偏好并提示用户先开常驻通知。
+         * 用进程内标志而不是去查 ActivityManager：同进程内这个标志足够准，
+         * 而且不用处理 Android 8+ 后台查服务的限制。
+         */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        /** 自愈提示在通知里停留多久，过期后恢复成正常的「当前节点」显示 */
+        private const val NOTICE_TTL_MS = 24L * 60 * 60 * 1000
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** SupervisorJob：单个子协程挂掉不影响流量订阅 */
@@ -40,10 +57,19 @@ class NodeMonitorService : Service() {
     /** 流量历史采样任务 */
     private var historyJob: Job? = null
 
+    /** 节点故障自愈守卫；开关关闭时为 null */
+    private var guard: FailoverGuard? = null
+
     private var upBytes: Long = 0L
     private var downBytes: Long = 0L
     private var currentNode: String = ""
     private var extraText: String = ""
+
+    /** 自愈提示文案，有值时通知正文优先显示它 */
+    private var failoverMessage: String? = null
+
+    /** failoverMessage 的设置时间，用来做 24 小时过期 */
+    private var failoverAt: Long = 0L
 
     private var started = false
 
@@ -60,6 +86,11 @@ class NodeMonitorService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            NodeNotification.ACTION_FAILOVER_CHANGED -> {
+                // 只启停守卫，不走下面的「首次启动」流程（那会重新订阅流量、起历史采样）
+                applyFailover(intent.getBooleanExtra(NodeNotification.EXTRA_FAILOVER_ENABLED, false))
+                return START_STICKY
+            }
             NodeNotification.ACTION_SWITCH -> {
                 actionJob?.cancel()
                 actionJob = scope.launch {
@@ -67,9 +98,14 @@ class NodeMonitorService : Service() {
                     if (next != null) {
                         currentNode = next
                         extraText = "已切换到：$next"
+                        // 用户手动切了 → 守卫的失败基线作废，别把刚切完的窗口判成故障。
+                        // 不清 failoverMessage：那是上一次自愈的记录，让它自然过期。
+                        guard?.resetBaseline()
                     } else {
                         extraText = "切换失败，检查面板是否可达"
                     }
+                    // groups() 缓存里还是旧节点，不清掉的话守卫会继续探旧节点
+                    NodeNotification.invalidateCache()
                     pushNotification()
                 }
                 return START_STICKY
@@ -96,13 +132,68 @@ class NodeMonitorService : Service() {
                 return@launch
             }
 
+            // 配置可用 = 这个服务确定要跑下去了。isRunning 在这里就置位，
+            // 不等 pushNotification 回调：否则启动后头一百毫秒里改开关，
+            // 桥接层会以为服务没跑，只存偏好不通知服务，守卫就跟着旧状态跑。
+            isRunning = true
             currentNode = NodeNotification.currentNode(this@NodeMonitorService)
             extraText = "已连接，等待流量数据…"
             pushNotification()
             observeTraffic()
             startHistorySampling()
+            applyFailover(FailoverPrefs.isEnabled(this@NodeMonitorService))
         }
         return START_STICKY
+    }
+
+    /** 按开关启停守卫。开关关闭时守卫为 null，不占任何协程。 */
+    private fun applyFailover(enabled: Boolean) {
+        if (enabled) {
+            if (guard == null) {
+                guard = FailoverGuard(
+                    context = this,
+                    onSwitch = ::onFailoverSwitched,
+                    onGiveUp = ::onFailoverGiveUp
+                )
+            }
+            guard?.start()
+        } else {
+            guard?.stop()
+            guard = null
+        }
+    }
+
+    /** 守卫切成功了：写自愈文案 + 刷新节点名 + 刷通知 */
+    private fun onFailoverSwitched(from: String, to: String) {
+        currentNode = to
+        extraText = "已自动切换：$from → $to"
+        failoverMessage = "节点 $from 不可用，已切到 $to"
+        failoverAt = System.currentTimeMillis()
+        pushNotification()
+    }
+
+    /** 备用节点全挂了：守卫放弃，通知里说清楚，别让用户以为还在自动恢复 */
+    private fun onFailoverGiveUp(node: String) {
+        extraText = "自动切换已放弃"
+        failoverMessage = "节点 $node 不可用，备用节点也不可用，请手动切换"
+        failoverAt = System.currentTimeMillis()
+        pushNotification()
+    }
+
+    /**
+     * 自愈提示过期检查。
+     *
+     * 放在历史采样循环里（每 60 秒）而不是只靠流量回调：WebSocket 断流时
+     * 通知不会刷新，24 小时一到提示就永远赖在通知栏上了。
+     */
+    private suspend fun refreshNoticeExpiry() {
+        val msg = failoverMessage ?: return
+        if (System.currentTimeMillis() - failoverAt < NOTICE_TTL_MS) return
+        failoverMessage = null
+        failoverAt = 0L
+        // 提示没了，正文要回到「当前节点」，顺便把节点名重新读一遍
+        currentNode = NodeNotification.currentNode(this@NodeMonitorService)
+        pushNotification()
     }
 
     /** 订阅 trafficFlow()，每来一条刷新一次通知（上游约 1 秒一条） */
@@ -139,6 +230,7 @@ class NodeMonitorService : Service() {
                 try {
                     kotlinx.coroutines.delay(60_000L)
                     recorder.sample()
+                    refreshNoticeExpiry()
                 } catch (_: Throwable) {
                     // 采样失败不能影响前台服务
                 }
@@ -152,7 +244,8 @@ class NodeMonitorService : Service() {
             node = currentNode,
             up = upBytes,
             down = downBytes,
-            extra = extraText
+            extra = extraText,
+            notice = failoverMessage ?: ""
         )
         mainHandler.post {
             runCatching {
@@ -172,16 +265,20 @@ class NodeMonitorService : Service() {
                 } else {
                     NodeNotification.notify(this, notification)
                 }
+                if (started) isRunning = true
             }
         }
     }
 
     override fun onDestroy() {
+        guard?.stop()
+        guard = null
         trafficJob?.cancel()
         actionJob?.cancel()
         historyJob?.cancel()
         scope.cancel()
         started = false
+        isRunning = false
         super.onDestroy()
     }
 }

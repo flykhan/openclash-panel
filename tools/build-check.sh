@@ -43,7 +43,13 @@ done
 # ---- 环境 ----
 export JAVA_HOME="${JAVA_HOME:-/home/lsl/.jdks/jdk-21.0.13+9}"
 export PATH="$JAVA_HOME/bin:$PATH"
-export ANDROID_HOME="${ANDROID_HOME:-/home/lsl/Android/Sdk}"
+# SDK 路径以 local.properties 为准（环境变量可能指向已被迁移/清空的旧路径）
+if [ -f local.properties ]; then
+  SDK_FROM_PROP=$(grep '^sdk.dir=' local.properties 2>/dev/null | head -1 | cut -d= -f2-)
+  if [ -n "$SDK_FROM_PROP" ] && [ -d "$SDK_FROM_PROP/platforms" ]; then
+    export ANDROID_HOME="$SDK_FROM_PROP"
+  fi
+fi
 
 if [ ! -d "$ANDROID_HOME/platforms" ]; then
   echo "❌ Android SDK 不完整（缺 platforms 目录）：$ANDROID_HOME"

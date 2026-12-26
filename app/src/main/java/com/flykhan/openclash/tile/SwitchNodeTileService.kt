@@ -15,6 +15,7 @@ import com.flykhan.openclash.core.AppConfigStore
 import com.flykhan.openclash.core.MihomoClient
 import com.flykhan.openclash.core.ProxyGroup
 import com.flykhan.openclash.notify.NodeNotification
+import com.flykhan.openclash.widget.WidgetRefresher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -137,6 +138,8 @@ class SwitchNodeTileService : TileService() {
                 // 缓存里的 now 还是旧值，不校正的话 30 秒内再点会切回同一个节点
                 applyNowToCache(group.name, target)
                 NodeNotification.invalidateCache()
+                // 桌面小组件跟着切，否则用户会以为磁贴没生效
+                WidgetRefresher.refreshAll(context)
                 TileResult(Tile.STATE_ACTIVE, target)
             } else {
                 TileResult(Tile.STATE_INACTIVE, "切换失败")

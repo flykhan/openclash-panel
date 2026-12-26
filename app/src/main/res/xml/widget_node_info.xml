@@ -6,9 +6,12 @@
   minResizeWidth 从 180dp 提到 200dp：底行要并排放 4 个收藏 chip，
   再窄就会把节点名压成「香…」这种没法点。
 
-  updatePeriodMillis 设为 0：小组件不做定时轮询，全靠用户点「刷新」。
-  常规定时更新最短也要 30 分钟，对「切节点」这个场景毫无价值，
-  只会白白唤醒网络。
+  updatePeriodMillis = 1800000（30 分钟）：这是 Android 允许的最小值，
+  设更小系统会直接忽略（不是「按 0 处理」，是真的不轮询）。
+
+  30 分钟对「刚切完节点」这个场景还是太粗，所以真正的即时性靠
+  WidgetRefresher —— 切节点成功后主动发一次更新广播，事件驱动补粒度。
+  这里开的轮询是兜底：App 没打开、快捷磁贴也没点，小组件也能自己跟上。
 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
@@ -22,5 +25,5 @@
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="4"
     android:targetCellHeight="2"
-    android:updatePeriodMillis="0"
+    android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen" />
