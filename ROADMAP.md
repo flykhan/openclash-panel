@@ -1,14 +1,34 @@
 # 路线图
 
-最后更新：2026-12-25
+最后更新：2026-12-26（v1.3.0）
+
+## 当前状态
+
+已发布 **v1.3.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.3.0
+
+已完成：
+- M0 清理与开源
+- M1 原生外壳（MihomoClient / QS Tile / 常驻通知 / 小组件 / 加密配置）
+- M1.5 多路由器 + 收藏（Tile v2 / 小组件 v2）
+- M2 通用化（ProxyProvider 抽象 + JS 改走原生桥接）
+- M3 流量历史（SQLite 数据层 + 历史页 + 桥接 + 60 秒定时采样）
+- M4 体验打磨（Material You / 切换动画 / 首次引导 / 加密配置导入导出）
+
+进行中 / 下一步：
+- 无障碍：TalkBack 标签、点击区域
+- M2 的后端落地：sing-box / AdGuard Provider（接口与能力位已就绪）
+- JS 侧配置明文镜像 → 完全切到原生表单（见 README「已知限制」）
+- Tile 长按、小组件轮询等 ROM 相关体验
 
 ## 总体目标
 
 把现在这个「WebView 套壳 + 两条通道（9090 API / SSH）」的 App，
 逐步演化成一个**原生优先、后端可插拔、有记忆**的家庭网络控制工具。
 
-现在的形态：所有逻辑在 JS 里，Kotlin 只负责 WebView 和一个 SSH 桥。
+写这份路线图时（v1.0）的形态：所有逻辑在 JS 里，Kotlin 只负责 WebView 和一个 SSH 桥。
 目标形态：核心能力在 Kotlin，JS 只做展示；后端可替换；数据有历史。
+
+（M2 / M3 之后，代理 API 调用已经下沉到 Kotlin，数据也有历史了；剩下的差距见「当前状态」。）
 
 ---
 
@@ -210,18 +230,24 @@ ProviderCapabilities: 能力位（groups / switchNode / delay / connections / ru
 
 **目标**：把「能用」变成「好用」。
 
+**状态**：已完成并随 v1.3.0 发布（无障碍一项顺延到下一版）。
+
 内容：
-- [ ] Material You 动态取色（`dynamicColor` + Material3 + 把取色结果注入 CSS 变量）
+- [x] Material You 动态取色（`dynamicColor` + Material3 + 把取色结果注入 CSS 变量）
 - [x] 节点收藏：星标常用节点（已在 M1.5 完成）
-- [ ] 切换动画：「切换中 → 已生效」的明确反馈
-- [ ] 首次引导：三步（欢迎 → 填地址密钥 → 测连通）
-- [ ] 配置导入/导出：PBKDF2 + AES-GCM 加密，换手机不用重填
+- [x] 切换动画：「切换中 → 已生效」的明确反馈
+- [x] 首次引导：三步（欢迎 → 填地址密钥 → 测连通）
+- [x] 配置导入/导出：PBKDF2 + AES-GCM 加密，换手机不用重填
 - [ ] 无障碍：TalkBack 标签、点击区域
 
 **实现备注**：
 - Material You 只影响原生 UI（状态栏/导航栏），前端是 WebView CSS，需要把取色结果通过 `evaluateJavascript` 注入 CSS 变量
 - 配置导出用 PBKDF2WithHmacSHA256（120000 次迭代）+ AES/GCM/NoPadding（256 位密钥）
 - 导入时 `id` 重新生成（避免冲突），`active` 用名字匹配
+- 取色**只注入强调色** `--accent`：App 的 CSS 是硬深色设计，注入浅色系统主题的 `colorSurface` 会变成白底深字不可读，真机验证后改掉
+- 引导层挂在 `#app` 外面，`render()` 重建页面不会把它冲掉；第 2 步先落盘再测连通
+- 切换动画只改节点行的 class / textContent，不整页重绘；1.5 秒后统一 reload 一次
+- 导入仅支持粘贴 JSON 文本（文件选择器未做），导出落在 App 外部私有目录
 
 **验收**：新用户拿到 APK，不看文档能在 1 分钟内完成配置并切一次节点。
 
@@ -236,20 +262,13 @@ ProviderCapabilities: 能力位（groups / switchNode / delay / connections / ru
 
 ---
 
-## 当前状态（2026-12-26 10:50）
+## 版本记录
 
-已发布 **v1.2.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.2.0
+| 版本 | 里程碑 | 一句话 |
+|---|---|---|
+| v1.0 | M0 | 脱敏开源，能切节点 / 看状态 / 管订阅 |
+| v1.1.0 | M1 + M1.5 + M3 | 原生外壳、多路由器 + 收藏、流量历史 |
+| v1.2.0 | M2 | 后端可插拔，代理调用改走原生桥接 |
+| v1.3.0 | M4 | 切换反馈、首次引导、加密导入导出、Material You |
 
-进行中：**M4 体验打磨**（三个子代理并行：Material You / 切换动画+首次引导 / 配置导入导出）
-
-已完成：
-- M0 清理与开源
-- M1 原生外壳（MihomoClient / QS Tile / 常驻通知 / 小组件 / 加密配置）
-- M1.5 多路由器 + 收藏（Tile v2 / 小组件 v2）
-- M3 流量历史（SQLite 数据层 + 历史页 + 桥接 + 60 秒定时采样）
-
-待办：
-- M2 通用化（Provider 抽象：PassWall / sing-box / AdGuard）
-- M4 体验打磨（Material You / 切换动画 / 首次引导 / 导入导出）
-- JS 侧配置明文缓存 → 完全切到原生桥接
-- Tile 和小组件的真机点击验证
+发布规范见上文「发布规范」一节。

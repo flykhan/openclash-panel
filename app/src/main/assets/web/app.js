@@ -5,6 +5,11 @@
   const LS_KEY = 'oc_cfg_v1';
 
   /* ---------- 配置 ---------- */
+  // localStorage 是明文，只放非敏感字段。Dashboard Secret / SSH 密码一律不落盘：
+  // 落盘那份由原生 SecureStore 用 Keystore 加密保管，启动时经 __ocInitConfig
+  // 注入到内存。这样即使有人拿到 WebView 数据目录，也读不到密钥。
+  const LS_FIELDS = ['host', 'port', 'sshUser', 'sshPort'];
+
   function loadCfg() {
     try {
       const raw = localStorage.getItem(LS_KEY);
@@ -14,17 +19,87 @@
       return c;
     } catch (e) { return null; }
   }
-  function saveCfg(c) {
-    localStorage.setItem(LS_KEY, JSON.stringify(c));
-    cfg = c;
+
+  // 只把非敏感字段写进 localStorage（密钥在这里被剔掉）
+  function persistCfg(c) {
+    const safe = {};
+    LS_FIELDS.forEach(function (k) {
+      if (c && c[k] !== undefined && c[k] !== null) safe[k] = c[k];
+    });
+    try { localStorage.setItem(LS_KEY, JSON.stringify(safe)); } catch (e) { /* 隐私模式下可能写失败 */ }
   }
+
+  function saveCfg(c) {
+    // 内存里保留完整配置（含密钥）：本次会话的 SSH / WebSocket / fetch 降级都要用
+    cfg = c;
+    persistCfg(c);
+  }
+
+  /* ---------- 主题 / 按钮风格 ---------- */
+  // 首帧应用**不在这里**：index.html <head> 里有一段内联脚本，在 CSS 之前就把
+  // data-theme / data-btn-style 写到了 <html> 上。app.js 在 <body> 末尾，那时 CSS
+  // 早已应用，在这里第一次设置会先按默认主题画一帧再变（闪烁）。
+  // 这里只做三件事：读一次做兜底、对外提供 getter / setter、把选择持久化。
+  const LS_THEME = 'oc_theme';
+  const LS_BTN = 'oc_btn_style';
+  const THEMES = ['dark', 'amoled', 'soft'];
+  const BTN_STYLES = ['filled', 'outlined', 'soft', 'ghost'];
+
+  // 白名单校验：localStorage 是可写的，脏值不能直接进 attribute（会让 CSS 全落空）
+  function readPref(key, allowed, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      if (allowed.indexOf(v) !== -1) return v;
+    } catch (e) { /* 隐私模式 / DOM storage 被关：用兜底值 */ }
+    return fallback;
+  }
+
+  // 当前值以 DOM 为准（内联脚本已经写过），localStorage 只是来源
+  function currentTheme() {
+    const v = document.documentElement.getAttribute('data-theme');
+    return THEMES.indexOf(v) !== -1 ? v : 'dark';
+  }
+  function currentBtnStyle() {
+    const v = document.documentElement.getAttribute('data-btn-style');
+    return BTN_STYLES.indexOf(v) !== -1 ? v : 'filled';
+  }
+
+  // 换主题**不重绘**：颜色全是 CSS 变量，改 attribute 就够。重绘反而会清掉用户
+  // 正在填的表单（和 reload() 的既有行为一样），而且页面上还有几十处 JS 内联
+  // 硬编码颜色，重绘也救不回来 —— 那是另一件事（见 docs/THEME.md 的「已知边界」）。
+  function applyTheme(t) {
+    const v = THEMES.indexOf(t) !== -1 ? t : 'dark';
+    document.documentElement.setAttribute('data-theme', v);
+    try { localStorage.setItem(LS_THEME, v); } catch (e) { /* 写失败不影响本次生效 */ }
+    return v;
+  }
+  function applyBtnStyle(b) {
+    const v = BTN_STYLES.indexOf(b) !== -1 ? b : 'filled';
+    document.documentElement.setAttribute('data-btn-style', v);
+    try { localStorage.setItem(LS_BTN, v); } catch (e) { /* 同上 */ }
+    return v;
+  }
+
+  // 启动兜底：正常路径下内联脚本已经设好，这里保证「属性一定存在」
+  // （内联脚本被 CSP 拦掉、或用户清了 localStorage 时，CSS 也不会落到未定义状态）
+  applyTheme(readPref(LS_THEME, THEMES, currentTheme()));
+  applyBtnStyle(readPref(LS_BTN, BTN_STYLES, currentBtnStyle()));
 
   let cfg = loadCfg();
   let view = cfg ? 'proxy' : 'settings';
+  // v1.4.0 减法（docs/DESIGN.md §E.1）：历史页下线，底部导航只剩 4 个 tab。
+  // 两个入口仍然认 history 这个值，但都不会把用户丢进空白页：
+  //   · 深链 ?view=history（MainActivity 首次启动拼的）→ 重定向到状态页，那里有实时流量和累计值
+  //   · 运行时 window.__ocNav('history')（Activity 复用时的调试入口）→ 原地不动
+  // 以后要恢复：把 history 加回 VIEWS、删掉 LEGACY_VIEW、补回 nav 按钮和
+  // index.html 的 <script src="page-history.js">，PAGES 里的注册一直留着。
+  const LEGACY_VIEW = { history: 'net' };
+  const VIEWS = ['proxy', 'sub', 'net', 'settings'];
   // 调试/深链：支持 index.html?view=proxy 指定初始页面
   try {
     const forced = new URLSearchParams(location.search).get('view');
-    if (forced && ['proxy', 'sub', 'net', 'history', 'settings'].indexOf(forced) !== -1) view = forced;
+    if (forced && VIEWS.indexOf(forced) !== -1) view = forced;
+    else if (forced && LEGACY_VIEW[forced]) view = LEGACY_VIEW[forced];
   } catch (e) { /* ignore */ }
   let netTab = 'connections';
   let currentPage = null;
@@ -36,6 +111,12 @@
     return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     ));
+  }
+
+  // i18n 取词。i18n.js 没加载时退回 key 本身（参数原样返回），页面不至于白屏。
+  // 页面里取翻译一律走这里（或 window.OCApp.t），不要直接调 window.OCI18n。
+  function t() {
+    return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0];
   }
 
   let toastTimer = null;
@@ -165,7 +246,7 @@
       const delay = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
       if (isFinite(delay) && delay > 0) return { delay: delay };
       // 补一个 message，让页面显示「超时/请求失败」而不是「无延迟数据」
-      return { message: r.message || r.error || '超时或请求失败' };
+      return { message: r.message || r.error || t('common.timeoutOrFailed') };
     }
     if (cmd === 'providerConnections') {
       return {
@@ -190,7 +271,11 @@
     return bridgeResult(mapped.cmd, res);
   }
 
-  // 直连路由器 9090（浏览器调试用；真机上密钥会进 JS，能走桥就别走这里）
+  // 直连路由器 9090。
+  // 已知限制：App 里 9090 的请求基本都被 mapToBridge 接走了，这条路径只在
+  // 「桥不可用」或「桥没覆盖这个 REST 路径」时才会走到。密钥取自内存里的 cfg
+  // （启动时由原生从 Keystore 注入），不会从 localStorage 读 —— 但浏览器里
+  // 直接打开页面调试时没有原生注入，这里会带着空密钥去请求。
   async function apiDirect(path, options) {
     if (!cfg) throw new Error('未配置路由器');
     const url = 'http://' + cfg.host + ':' + cfg.port + path;
@@ -227,6 +312,11 @@
   }
 
   /* ---------- WebSocket ---------- */
+  // 已知限制（本期接受）：mihomo 的 /logs 和 /traffic 是 WebSocket，token 只能
+  // 拼在 URL 上 —— mihomo 不支持在 WS 握手请求头里带 Authorization。所以密钥
+  // 还是会以明文出现在这个 URL 里。它来自内存中的 cfg（原生从 Keystore 注入），
+  // 不落 localStorage，但「URL 里带 token」这件事本身没变。
+  // 要彻底消掉这一处，得加原生 wsConnect 命令做 WebSocket 转发，本期没做。
   function ws(path) {
     if (!cfg) throw new Error('未配置路由器');
     const sep = path.indexOf('?') === -1 ? '?' : '&';
@@ -243,19 +333,45 @@
   const bridgePending = new Map();
 
   window.__ocBridgeReply = function (data) {
-    if (!data || !data.id) return;
-    const cb = bridgePending.get(data.id);
-    if (cb) { bridgePending.delete(data.id); cb(data); }
+    if (!data) return;
+    // 信封 id 是保留字段 __ocId（原生 reply() 只写这个，避免 payload 的业务 id
+    // 覆盖关联 id —— 那是 v1.2.0 删除路由器静默挂起的根因）。
+    // 老前端和 ssh 通道读的是 id，两处都认。
+    const id = data.__ocId || data.id;
+    if (!id) {
+      console.warn('[OC] 桥接回包缺 id，丢弃:', data);
+      return;
+    }
+    // 原生把业务数据放在 payload 里；现有调用方读的是顶层字段
+    // （r.profiles / r.activeId 等），这里摊平以兼容，不动 14 处调用点。
+    let flat = data;
+    if (data.payload && typeof data.payload === 'object') {
+      flat = Object.assign({}, data.payload, { __ocId: id, id: id, ok: data.ok });
+      if (data.error) flat.error = data.error;
+    }
+    const cb = bridgePending.get(id);
+    if (cb) { bridgePending.delete(id); cb(flat); }
+    else console.warn('[OC] 桥接回包无对应请求:', id);
   };
 
-  function bridgeCall(cmd, payload) {
+  function bridgeCall(cmd, payload, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!window.OCBridge || typeof window.OCBridge.call !== 'function') {
         reject(new Error('原生桥不可用'));
         return;
       }
       const id = 'b' + (++bridgeSeq);
+      // 超时兜底：回包漏 id / 原生没回到前端时，Promise 不能永久挂着（页面表现为
+      // 「点了没反应」「按钮一直转」）。30 秒与 ssh() 的 30 秒对齐（ssh 是
+      // (timeoutMs||30000)+5000）。这是最后一道网 —— 它不能让漏 id 不发生，
+      // 但能保证发生了也不会无限转圈，且错误信息带 cmd 便于排障。
+      const timer = setTimeout(() => {
+        bridgePending.delete(id);              // 必须删，否则内存泄漏
+        console.warn('[OC] 桥接超时: ' + cmd + '（' + (timeoutMs || 30000) + 'ms）');
+        reject(new Error('桥接超时: ' + cmd));
+      }, timeoutMs || 30000);
       bridgePending.set(id, (data) => {
+        clearTimeout(timer);
         if (data.ok === false) reject(new Error(data.error || '调用失败'));
         else resolve(data);
       });
@@ -264,7 +380,14 @@
       // 原生回包找不到回调，Promise 永久挂起（页面表现为「点了没反应」）。
       const body = Object.assign({}, payload || {});
       delete body.__ocId;
-      window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
+      try {
+        window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
+      } catch (e) {
+        // 同步抛错（桥被拆掉 / JSON 序列化失败）也要 settle，别留下挂起的 Promise
+        clearTimeout(timer);
+        bridgePending.delete(id);
+        reject(new Error('桥接调用失败: ' + cmd + '（' + (e && e.message || e) + '）'));
+      }
     });
   }
 
@@ -363,10 +486,10 @@
       }
     }
     if (label) {
-      label.textContent = pull.refreshing ? '刷新中…'
-        : pull.done ? '✓ 已刷新'
-        : pull.dist >= PULL_TRIGGER ? '松手刷新'
-        : '下拉刷新';
+      label.textContent = pull.refreshing ? t('pull.refreshing')
+        : pull.done ? t('pull.done')
+        : pull.dist >= PULL_TRIGGER ? t('pull.release')
+        : t('pull.idle');
     }
   }
 
@@ -509,6 +632,8 @@
     proxy: () => window.PageProxy,
     sub: () => window.PageSub,
     net: () => window.PageNet,
+    // 历史页已下线（§E.1）：脚本不再随 index.html 加载，这里留着注册，
+    // 配合 LEGACY_VIEW 做重定向；恢复时补回 script 标签和 nav 按钮即可。
     history: () => window.PageHistory,
     settings: () => window.PageSettings,
   };
@@ -531,33 +656,34 @@
 
     let body = '';
     if (!currentPage) {
-      body = '<div class="empty">页面模块未加载</div>';
+      body = '<div class="empty">' + esc(t('app.pageNotLoaded')) + '</div>';
     } else {
       try {
         body = view === 'net' ? currentPage.render(netTab) : currentPage.render();
       } catch (e) {
-        body = '<div class="empty">渲染失败: ' + esc(e.message) + '</div>';
+        body = '<div class="empty">' + esc(t('app.renderFailed', e.message)) + '</div>';
       }
     }
 
+    document.title = t('app.title');
+
     app.innerHTML = `
       <header>
-        <h1>OC 面板</h1>
+        <h1>${esc(t('app.title'))}</h1>
         <div class="status">
-          <span class="dot ${cfg ? 'on' : 'off'}"></span>${cfg ? esc(cfg.host) : '未配置'}
+          <span class="dot ${cfg ? 'on' : 'off'}"></span>${cfg ? esc(cfg.host) : esc(t('status.notConfigured'))}
         </div>
       </header>
       <div id="pull-indicator">
         <div class="pull-arrow">↓</div>
-        <div class="pull-label">下拉刷新</div>
+        <div class="pull-label">${esc(t('pull.idle'))}</div>
       </div>
       <main>${body}</main>
       <nav>
-        ${navBtn('proxy', '⚡', '代理')}
-        ${navBtn('net', '📊', '状态')}
-        ${navBtn('history', '🕘', '历史')}
-        ${navBtn('sub', '📦', '订阅')}
-        ${navBtn('settings', '⚙', '设置')}
+        ${navBtn('proxy', '⚡', t('nav.proxy'))}
+        ${navBtn('net', '📊', t('nav.net'))}
+        ${navBtn('sub', '📦', t('nav.sub'))}
+        ${navBtn('settings', '⚙', t('nav.settings'))}
       </nav>
     `;
 
@@ -582,7 +708,7 @@
         if (view === 'net') currentPage.bind(netTab);
         else currentPage.bind();
       } catch (e) {
-        toast('绑定失败: ' + e.message, 3000);
+        toast(t('app.bindFailed', e.message), 3000);
       }
     }
     // bind() 里可能又调用了 reload()，DOM 会被重建，这里再同步一次指示器状态
@@ -592,12 +718,20 @@
   }
 
   function navBtn(key, icon, label) {
-    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}" onclick="window.__ocNav('${key}')"><span class="ic">${icon}</span>${label}</button>`;
+    // label 统一 esc：语言包约定是纯文本（i18n.js 顶部有写），
+    // 万一以后有人塞了 HTML，转义掉也比把导航栏撑坏强。
+    return `<button class="${view === key ? 'on' : ''}" data-nav="${key}" onclick="window.__ocNav('${key}')"><span class="ic">${icon}</span>${esc(label)}</button>`;
   }
 
   // 内联 onclick 用：部分 ROM 的 WebView 上 addEventListener 绑的 click 不触发
   window.__ocNav = function (key) {
     console.log('[OC] __ocNav ' + key + ' view=' + view);
+    // 已下线的页面（history）在运行时导航里没有入口：原地不动，既不切页也不渲染空页。
+    // 只有深链 ?view=history 会落到替代页（见上面 LEGACY_VIEW 的注释）。
+    if (!PAGES[key] || LEGACY_VIEW[key]) {
+      if (LEGACY_VIEW[key]) console.warn('[OC] 页面已下线：' + key + '（流量看「状态」页）');
+      return;
+    }
     if (key === view) return;
     setView(key);
   };
@@ -607,10 +741,71 @@
     render();
   }
 
+  /* ---------- 原生注入的配置（Keystore 解出来的那份） ---------- */
+  // MainActivity.loadSecureConfig() 在启动时把 Keystore 里的配置用
+  // evaluateJavascript 送进来。这里做两件事：
+  //  1. 内存里换成完整配置（含密钥）—— 本次会话的 SSH / WebSocket / fetch 降级都靠它
+  //  2. localStorage 只落非敏感字段（persistCfg），密钥不落盘
+  //
+  // 刻意不在这里 location.reload()，三个理由：
+  //  1. reload 会把 WebView 退回空白再加载，白屏一闪，用户正在填的表单、
+  //     正在展开的策略组、正在测的延迟全没了；
+  //  2. 密钥只存在内存里（不落 localStorage），reload 之后内存清空，页面上
+  //     必然先出现一帧「未配置」—— 也就是这个 bug 本身；
+  //  3. reload 会再触发一次 onPageFinished，而注入就挂在那儿，形成
+  //     「注入 -> reload -> 注入」的耦合，只要有哪天条件变了就是死循环。
+  // 原地改 cfg + 重绘没有这些副作用，代价是各页面必须能自己从
+  // 「首帧没配置」的状态里恢复 —— page-proxy / page-sub 已按这个前提改过。
+  const CFG_FIELDS = ['host', 'port', 'secret', 'sshUser', 'sshPort', 'sshPassword'];
+
+  // 注入的配置和内存里这份是不是完全一样。
+  // 比「记住上次注入的 host|port」更准：onCreate 和 onPageFinished 会各注入一次、
+  // 页面每次 reload 也会再注入一次，这些重复注入都不该变成一次重绘；
+  // 而只要有一个字段真的变了（比如换了密钥），就必须生效。
+  function sameCfg(a, b) {
+    if (!a || !b) return false;
+    return CFG_FIELDS.every(function (k) {
+      const x = (a[k] === undefined || a[k] === null) ? '' : String(a[k]);
+      const y = (b[k] === undefined || b[k] === null) ? '' : String(b[k]);
+      return x === y;
+    });
+  }
+
+  window.__ocInitConfig = function (full) {
+    if (!full || !full.host) return;
+    // 一模一样就什么都不做（重复注入很常见，见 sameCfg 的注释）
+    if (sameCfg(cfg, full)) return;
+    cfg = Object.assign({}, cfg || {}, full);
+    persistCfg(full);
+
+    // 关键：首帧是按 cfg=null 渲染的（代理页「还没配置路由器」、顶栏红点「未配置」），
+    // 配置到了必须重绘，否则页面永久停在那个状态。
+    render();
+
+    // 顺带重拉一次路由器列表。首次启动时 app.js 末尾的 refreshRouters() 可能跑在
+    // 原生 migrateLegacy()（旧版单配置 -> profile）前面，那时拿到的是空列表，
+    // 之后没有任何东西会再拉 —— 设置页就「明明有配置、列表却是空的」。
+    // 只在列表真的变了时再绘一次：net 页每次 render 都会重新拉一遍数据。
+    const idsBefore = routers.map(function (r) { return r && r.id; }).join(',');
+    refreshRouters().then(function () {
+      const idsAfter = routers.map(function (r) { return r && r.id; }).join(',');
+      if (idsAfter !== idsBefore) render();
+    });
+  };
+
   /* ---------- 对外接口 ---------- */
   window.OCApp = {
     get cfg() { return cfg; },
     get view() { return view; },
+    // i18n：页面统一从这里取词 / 切语言（i18n.js 未加载时退回 key 本身）
+    t: function () { return window.OCI18n ? window.OCI18n.t.apply(null, arguments) : arguments[0]; },
+    setLang: function (l) { if (window.OCI18n) window.OCI18n.setLang(l); },
+    currentLang: function () { return window.OCI18n ? window.OCI18n.currentLang() : 'zh-CN'; },
+    // 主题 / 按钮风格：设置页的外观卡片用它们读写（见 page-settings.js）
+    theme: currentTheme,
+    btnStyle: currentBtnStyle,
+    setTheme: applyTheme,
+    setBtnStyle: applyBtnStyle,
     api: api,
     ws: ws,
     ssh: ssh,
@@ -631,6 +826,14 @@
     activeRouter: activeRouter,
     refresh: function () { return triggerRefresh(); },
   };
+
+  /* ---------- 语言切换 ---------- */
+  // i18n.js 的 setLang() 会派发 oc:langchange。这里整页重绘让文案跟着变：
+  // 导航栏、顶栏、下拉指示器都在 render() 里，页面内容由各页面的 render() 生成。
+  // 注意：重绘会丢掉当前页表单里没保存的输入（和 reload() 的既有行为一致）。
+  window.addEventListener('oc:langchange', function () {
+    render();
+  });
 
   /* ---------- 启动 ---------- */
   bindPull();

@@ -1,20 +1,44 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<!-- data-theme / data-btn-style 的静态兜底值：内联脚本执行失败（CSP、JS 被禁）时，
+     CSS 仍然有确定默认值，不会落到「变量全空」的状态。 -->
+<html lang="zh-CN" data-theme="dark" data-btn-style="filled">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 整个 App 都是深色系（三套主题都是），所以这个值不用跟着主题变。
+     它让浏览器按深色渲染表单控件和首帧画布，加载瞬间不会闪一下白。 -->
+<meta name="color-scheme" content="dark">
 <title>OC 面板</title>
+<!-- 主题必须在 CSS 之前落到 <html> 上，否则会先按默认主题画一帧再变（闪烁）。
+     为什么不能放 app.js：app.js 在 <body> 末尾，那时 CSS 早已应用、首帧已经画完，
+     在那里第一次设置就必然闪。这段脚本在 <link> 之前，首帧就是对的。 -->
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('oc_theme');
+    var b = localStorage.getItem('oc_btn_style');
+    // 白名单校验：localStorage 是可写的，脏值不能直接进 attribute（会让 CSS 全落空）
+    document.documentElement.dataset.theme = (t === 'amoled' || t === 'soft') ? t : 'dark';
+    // dataset.btnStyle 生成的 attribute 是 data-btn-style，与 CSS 里的选择器一致
+    document.documentElement.dataset.btnStyle =
+      (b === 'outlined' || b === 'soft' || b === 'ghost') ? b : 'filled';
+  } catch (e) {
+    // localStorage 不可用（隐私模式 / WebView 关了 DOM storage）时保持 HTML 上的默认值
+  }
+})();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app"></div>
 <div id="toast" class="toast"></div>
+<!-- i18n 必须排在 app.js 之前：app.js 加载时就要用 window.OCI18n -->
+<script src="i18n.js"></script>
 <script src="onboarding.js"></script>
 <script src="page-proxy.js"></script>
 <script src="page-settings.js"></script>
 <script src="page-sub.js"></script>
 <script src="page-net.js"></script>
-<script src="page-history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

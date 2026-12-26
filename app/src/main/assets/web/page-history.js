@@ -17,16 +17,21 @@
 (function () {
   'use strict';
 
+  // i18n 取词。i18n.js / app.js 没起来时退回 key 本身，页面不至于白屏。
+  // 页面里取翻译一律走 window.OCApp.t（那层有兜底），不要直接调 window.OCI18n。
+  const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+
   /* ============================================================
    * 常量与状态
    * ============================================================ */
 
   const DAY_MS = 86400000;
 
+  // label 存 key、渲染时再取词：模块加载时求值的话，切语言不会跟着变。
   const RANGES = [
-    { key: 'today', label: '今天', days: 1 },
-    { key: '7d', label: '7天', days: 7 },
-    { key: '30d', label: '30天', days: 30 },
+    { key: 'today', labelKey: 'history.today', days: 1 },
+    { key: '7d', labelKey: 'history.days7', days: 7 },
+    { key: '30d', labelKey: 'history.days30', days: 30 },
   ];
 
   const HOST_LIMIT = 20;
@@ -83,11 +88,12 @@
 
   /** 日期格式化：今天 / 昨天 / MM-DD */
   function formatDay(ts) {
-    const t = dayStart(Date.now());
+    // 局部变量别叫 t —— 会遮蔽上面的 i18n 取词函数。
+    const today = dayStart(Date.now());
     const d = dayStart(ts);
-    const diff = Math.round((t - d) / DAY_MS);
-    if (diff === 0) return '今天';
-    if (diff === 1) return '昨天';
+    const diff = Math.round((today - d) / DAY_MS);
+    if (diff === 0) return t('history.today');
+    if (diff === 1) return t('history.yesterday');
     const dt = new Date(Number(ts) || 0);
     return p2(dt.getMonth() + 1) + '-' + p2(dt.getDate());
   }
@@ -103,7 +109,7 @@
   }
 
   function rangeDays() { return rangeOf(state.range).days; }
-  function rangeLabel() { return rangeOf(state.range).label; }
+  function rangeLabel() { return t(rangeOf(state.range).labelKey); }
 
   /** 时间范围起点：今天=本地零点，N 天=当前时刻往前 N 天 */
   function rangeStartMs() {
@@ -182,7 +188,7 @@
 
   function bridge(cmd, payload) {
     if (!window.OCApp || typeof window.OCApp.bridgeCall !== 'function') {
-      return Promise.reject(new Error('OCApp 未就绪'));
+      return Promise.reject(new Error(t('error.appNotReady')));
     }
     return window.OCApp.bridgeCall(cmd, payload || {});
   }
@@ -204,7 +210,7 @@
   function settle(p) {
     return Promise.resolve(p).then(
       (value) => ({ ok: true, value: value }),
-      (e) => ({ ok: false, error: (e && e.message) || '调用失败' })
+      (e) => ({ ok: false, error: (e && e.message) || t('common.callFailed') })
     );
   }
 
@@ -220,7 +226,7 @@
   function normNodes(list) {
     if (!Array.isArray(list)) return [];
     return list.map((it) => ({
-      node: String((it && (it.node || it.name)) || '未知节点'),
+      node: String((it && (it.node || it.name)) || t('history.unknownNode')),
       upload: num(it && it.upload),
       download: num(it && it.download),
       samples: num(it && it.samples),
@@ -231,7 +237,7 @@
   function normHosts(list) {
     if (!Array.isArray(list)) return [];
     return list.map((it) => ({
-      host: String((it && (it.host || it.domain || it.name)) || '未知域名'),
+      host: String((it && (it.host || it.domain || it.name)) || t('history.unknownHost')),
       upload: num(it && it.upload),
       download: num(it && it.download),
       samples: num(it && it.samples),
@@ -325,7 +331,7 @@
     } catch (e) {
       if (mySeq !== state.seq) return;
       state.unsupported = true;
-      state.error = (e && e.message) || '桥接调用失败';
+      state.error = (e && e.message) || t('history.bridgeFailed');
       state.nodes = [];
       state.hosts = [];
       state.days = [];
@@ -350,8 +356,8 @@
       const uc = num(r && r.updatedConnections);
       const delta = num(r && r.totalUploadDelta) + num(r && r.totalDownloadDelta);
       const dropped = num(r && r.dropped);
-      let msg = '采样完成：新增 ' + nc + ' 条，更新 ' + uc + ' 条，流量 +' + formatBytes(delta);
-      if (dropped) msg += '，丢弃 ' + dropped;
+      let msg = t('history.sampleDone', nc, uc, formatBytes(delta));
+      if (dropped) msg += t('history.sampleDropped', dropped);
       toast(msg, 2600);
       state.unsupported = false;
       state.error = '';
@@ -361,7 +367,7 @@
         load(true);
       }, 800);
     } catch (e) {
-      toast('采样失败：' + ((e && e.message) || '未知错误'), 3000);
+      toast(t('history.sampleFailed', (e && e.message) || t('common.unknownError')), 3000);
     } finally {
       state.sampling = false;
       reloadUi();
@@ -375,19 +381,19 @@
   function rangeBar() {
     const btns = RANGES.map((r) => {
       const on = r.key === state.range;
-      return '<button class="' + (on ? 'on' : '') + '" data-hist-range="' + r.key + '">' + r.label + '</button>';
+      return '<button class="' + (on ? 'on' : '') + '" data-hist-range="' + r.key + '">' + t(r.labelKey) + '</button>';
     }).join('');
     return '<div class="hist-range">' + btns + '</div>';
   }
 
   function headCard() {
     const bits = [rangeLabel()];
-    if (state.info && num(state.info.rowCount)) bits.push(state.info.rowCount + ' 行');
+    if (state.info && num(state.info.rowCount)) bits.push(t('history.rows', state.info.rowCount));
     if (state.info && num(state.info.sizeBytes)) bits.push(formatBytes(state.info.sizeBytes));
     return `
       <div class="hist-head">
-        <div class="hist-title">流量历史</div>
-        <div class="hist-sub">${esc(bits.join(' · '))}${state.loading ? ' · 更新中…' : ''}</div>
+        <div class="hist-title">${t('history.title')}</div>
+        <div class="hist-sub">${esc(bits.join(' · '))}${state.loading ? ' · ' + t('history.updating') : ''}</div>
       </div>`;
   }
 
@@ -395,18 +401,18 @@
     const s = state.summary;
     return `
       <div class="card">
-        <div class="hist-cap">总览</div>
+        <div class="hist-cap">${t('history.overview')}</div>
         <div class="hist-kv">
           <div>
-            <div class="hist-k">↑ 上传</div>
+            <div class="hist-k">${t('history.upload')}</div>
             <div class="hist-v" style="color:var(--green)">${formatBytes(s.upload)}</div>
           </div>
           <div>
-            <div class="hist-k">↓ 下载</div>
+            <div class="hist-k">${t('history.download')}</div>
             <div class="hist-v" style="color:#60a5fa">${formatBytes(s.download)}</div>
           </div>
         </div>
-        <div class="hist-foot">合计 ${formatBytes(s.upload + s.download)} · ${s.samples} 条连接记录</div>
+        <div class="hist-foot">${t('history.total')} ${formatBytes(s.upload + s.download)} · ${t('history.connRecords', s.samples)}</div>
       </div>`;
   }
 
@@ -425,7 +431,7 @@
     }).join('');
     return `
       <div class="card">
-        <div class="hist-cap">节点使用排行</div>
+        <div class="hist-cap">${t('history.nodeRanking')}</div>
         ${rows}
       </div>`;
   }
@@ -445,7 +451,7 @@
     }).join('');
     return `
       <div class="card">
-        <div class="hist-cap">域名流量 Top ${HOST_LIMIT}</div>
+        <div class="hist-cap">${t('history.hostTop', HOST_LIMIT)}</div>
         ${rows}
       </div>`;
   }
@@ -467,7 +473,7 @@
     }).join('');
     return `
       <div class="card">
-        <div class="hist-cap">每日趋势</div>
+        <div class="hist-cap">${t('history.dailyTrend')}</div>
         <div class="hist-days">${cols}</div>
       </div>`;
   }
@@ -476,9 +482,9 @@
     const info = state.info;
     if (!info) return '';
     const bits = [];
-    if (num(info.sizeBytes)) bits.push('数据库 ' + formatBytes(info.sizeBytes));
-    if (num(info.rowCount)) bits.push(num(info.rowCount) + ' 行');
-    if (num(info.earliestSample)) bits.push('最早采样 ' + formatTime(info.earliestSample));
+    if (num(info.sizeBytes)) bits.push(t('history.database') + ' ' + formatBytes(info.sizeBytes));
+    if (num(info.rowCount)) bits.push(t('history.rows', num(info.rowCount)));
+    if (num(info.earliestSample)) bits.push(t('history.earliestSample') + ' ' + formatTime(info.earliestSample));
     if (!bits.length) return '';
     return `<div class="hint" style="text-align:center;margin:4px 0 12px">${esc(bits.join(' · '))}</div>`;
   }
@@ -487,8 +493,8 @@
     const dis = state.sampling ? ' disabled' : '';
     return `
       <div style="display:flex;gap:8px;margin-top:2px">
-        <button class="btn ghost" data-act="hist-refresh" style="margin:0;flex:1;padding:11px;font-size:13px">刷新</button>
-        <button class="btn" data-act="hist-sample"${dis} style="margin:0;flex:1;padding:11px;font-size:13px">${state.sampling ? '采样中 ···' : '立即采样一次'}</button>
+        <button class="btn ghost" data-act="hist-refresh" style="margin:0;flex:1;padding:11px;font-size:13px">${t('common.refresh')}</button>
+        <button class="btn" data-act="hist-sample"${dis} style="margin:0;flex:1;padding:11px;font-size:13px">${state.sampling ? t('history.sampling') : t('history.sampleNow')}</button>
       </div>`;
   }
 
@@ -496,10 +502,9 @@
   function unsupportedCard() {
     return `
       <div class="card">
-        <div class="hist-warn">⚠ 历史功能需要新版本的原生支持</div>
+        <div class="hist-warn">${t('history.unsupported')}</div>
         <div class="hint" style="margin-top:8px">
-          当前 App 还没有实现流量历史的桥接接口（historyByNode / historyByHost / historyByDay）。
-          升级 App 后这里会自动出现数据。
+          ${t('history.unsupportedHint')}
         </div>
         ${state.error ? `<div class="hint" style="margin-top:8px;word-break:break-all">${esc(state.error)}</div>` : ''}
         <div style="margin-top:12px">${actionsCard()}</div>
@@ -511,8 +516,8 @@
     return `
       <div class="card">
         <div class="hist-empty">
-          还没有历史数据<br>
-          <span style="font-size:12px">历史数据需要 App 在后台持续采样才会积累。</span>
+          ${t('history.empty')}<br>
+          <span style="font-size:12px">${t('history.emptyHint')}</span>
         </div>
         <div style="margin-top:4px">${actionsCard()}</div>
       </div>`;
@@ -522,7 +527,7 @@
     let html = headCard() + rangeBar();
 
     if (state.unsupported) return html + unsupportedCard();
-    if (state.loading && !hasData()) return html + '<div class="spinner">加载中…</div>';
+    if (state.loading && !hasData()) return html + `<div class="spinner">${t('common.loading')}</div>`;
     if (!hasData()) return html + emptyCard();
 
     html += overviewCard();

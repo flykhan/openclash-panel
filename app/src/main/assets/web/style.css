@@ -1,92 +1,388 @@
 :root {
+  /* ── 底色与文字 ────────────────────────────────────────────────
+     注意：下面这 8 个值在 page-net.js / page-proxy.js / page-sub.js 里
+     有硬编码的同名副本（#15151d / #26263a / #8a8aa0 / #22c55e / #ef4444 …）。
+     只改 CSS 会出现「同一个灰有两种值」，要调就连 JS 一起调。 */
   --bg: #0a0a0f;
   --card: #15151d;
   --card2: #1d1d28;
   --text: #e6e6f0;
-  --muted: #8a8aa0;
+  --muted: #8a8aa0;        /* 5.38:1 @ card，够 AA，不要调暗 */
+
+  /* 强调色为什么是三层，而不是一个 --accent：
+     MainActivity.injectThemeColors() 写的是
+     document.documentElement.style.setProperty('--accent', …)，也就是**内联样式**，
+     优先级高于任何 [data-theme] 规则。主题要是直接覆盖 --accent，原生注入的颜色
+     永远赢 —— 切主题会变成「按钮跟着变了，描边和指示条没变」的半残状态。
+     所以：
+       --accent        原生注入点，Kotlin 一行不用改
+       --accent-native 中转层。原生日后若改注入这个名字，CSS 也自动接上
+       --accent-base   语义层真正引用的值。主题覆盖它就能盖过原生注入
+     下面所有规则一律用 --accent-base，不要直接用 --accent。 */
   --accent: #6366f1;
+  --accent-native: var(--accent);
+  --accent-base: var(--accent-native);
+
   --green: #22c55e;
   --red: #ef4444;
-  --border: #26263a;
-  --radius: 14px;
+  --amber: #fbbf24;        /* 警告/偏慢，10.87:1 @ card */
+
+  /* ── accent 的三种角色（新增）───────────────────────────────────
+     原来全项目只有一支 --accent，既当底色又当文字色，于是文字对比度掉到 4.06:1。 */
+  --accent-text: #a5b4fc;    /* 文字 / 图标，9.11:1 @ card */
+  --accent-text-2: #c7d2fe;  /* 已经铺了 accent 底的文字，9.82:1 */
+  --accent-strong: #4f46e5;  /* 实心主按钮底，白字 6.29:1 */
+  --accent-press: #5b5ee8;   /* 按下时提亮一档，白字 4.99:1（原来的 #6366f1 只有 4.47） */
+  --accent-light: #818cf8;   /* 渐变亮端 */
+  --accent-soft: rgba(99,102,241,.15);   /* 选中行底 */
+  --accent-soft-2: rgba(99,102,241,.20); /* 选中 tab 底 */
+
+  /* ── 描边与层级（新增）───────────────────────────────────────── */
+  --border: #2e2e42;                 /* 1.37:1 @ card，原来 #26263a 只有 1.23:1 */
+  --border-strong: #3d3d55;          /* 输入框、弹窗这类「可操作边界」 */
+  --card-hi: rgba(255,255,255,.05);  /* 卡片顶边高光，补描边对比的不足 */
+  --chrome: rgba(11,11,17,.94);      /* 顶栏和底栏共用，原来两个颜色不一样 */
+  --scrim: rgba(5,5,10,.78);         /* 弹窗遮罩，原来 .62 太透 */
+
+  /* ── 浮层（新增）───────────────────────────────────────────────
+     这三项原来写死在规则里。做成变量是因为纯黑主题下它们会失效：
+     rgba(0,0,0,.72) 的阴影落在 #000 上等于不存在，弹窗会「贴」在背景上。 */
+  --shadow-pop: 0 24px 64px rgba(0,0,0,.72), 0 2px 8px rgba(0,0,0,.5);
+  --glow-accent: rgba(99,102,241,.55);   /* 引导高亮的晕 */
+  --toast-bg: rgba(0,0,0,.88);
+
+  /* ── 间距刻度，4px 网格（新增）───────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* ── 圆角（新增；原来的 8/10/14/16 已经是梯度，这里只是给它名字）── */
+  --radius-xs: 3px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+
+  /* ── 字号（新增）─────────────────────────────────────────────── */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-base: 14px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --fs-2xl: 20px;
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   主题 B：amoled（纯黑）
+   ──
+   跟 dark 的差别只有三件事：底/卡更黑、描边更暗、阴影换成亮边。
+   强调色沿用 dark，没有再提亮 —— 纯黑上 #6366f1 的描边对比度 3.71:1，
+   仍高于 WCAG 1.4.11 对「UI 组件边界」要求的 3:1；再提亮会让
+   .btn:active 的白字掉到 4.5 以下，是为一个小观感牺牲一条硬指标。
+   ──
+   对比度实测值见 docs/THEME.md 的表格（脚本算的，不是估的）。
+   ══════════════════════════════════════════════════════════════════ */
+[data-theme="amoled"] {
+  --bg: #000000;
+  --card: #0a0a0a;
+  --card2: #141414;
+
+  /* 纯黑背景下描边太亮会刺眼，整体降一档 */
+  --border: #1f1f1f;
+  --border-strong: #2b2b2b;
+  --card-hi: rgba(255,255,255,.045);
+
+  /* 黑色阴影在 #000 上完全不可见，弹窗改靠顶边一道亮线浮起来 */
+  --shadow-pop: inset 0 1px 0 rgba(255,255,255,.07), 0 24px 64px rgba(0,0,0,.85);
+  --glow-accent: rgba(129,140,248,.45);
+
+  /* .15 的 tint 在纯黑上几乎看不见，提到 .22 */
+  --accent-soft: rgba(99,102,241,.22);
+  --accent-soft-2: rgba(99,102,241,.30);
+
+  --chrome: rgba(0,0,0,.94);
+  --scrim: rgba(0,0,0,.82);
+  --toast-bg: rgba(20,20,20,.96);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   主题 C：soft（柔和 / 低对比）
+   ──
+   给「夜间长时间看」用：底色抬到 #101016（不再是近黑），文字降到 #d4d4e0，
+   卡片和背景的亮度差从 dark 的 1.09:1 收到 1.06:1，强调色去饱和。
+   ──
+   降级有底线：正文用 --text 不用 --muted，--text 在 --bg 上 12.9:1；
+   --muted 也保持 5.07:1（>= AA 的 4.5:1）。低对比不等于牺牲可读性。
+   ══════════════════════════════════════════════════════════════════ */
+[data-theme="soft"] {
+  --bg: #101016;
+  --card: #17171e;
+  --card2: #1e1e27;
+
+  --text: #d4d4e0;
+  --muted: #87879b;
+
+  /* 去饱和的靛紫。--accent-base 只用于描边/指示条，不承担白字 */
+  --accent-base: #8586d1;
+  --accent-text: #a9abdd;
+  --accent-text-2: #c6c7ea;
+  --accent-strong: #4b4d8c;   /* 实心按钮底，白字 7.0:1 */
+  --accent-press: #5f61a8;    /* 按下提亮一档，白字 4.7:1 */
+  --accent-light: #9b9dd8;
+  --accent-soft: rgba(133,134,209,.16);
+  --accent-soft-2: rgba(133,134,209,.22);
+
+  --border: #2a2a38;
+  --border-strong: #3a3a4c;
+  --card-hi: rgba(255,255,255,.04);
+
+  --shadow-pop: 0 20px 56px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.35);
+  --glow-accent: rgba(133,134,209,.45);
+
+  --chrome: rgba(18,18,24,.94);
+  --scrim: rgba(10,10,14,.72);
+  --toast-bg: rgba(22,22,30,.94);
+}
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0; padding: 0; background: var(--bg); color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 15px; line-height: 1.5;
+  font-size: var(--fs-lg); line-height: 1.5;
 }
 body {
   /* 国产 ROM 的 WebView 会画到状态栏下面，这里手动留出安全距离 */
   padding-top: calc(30px + env(safe-area-inset-top));
   padding-bottom: calc(66px + env(safe-area-inset-bottom));
+  /* 中英文混排自动加空隙。Chrome 140+ 才支持，初始值是 no-autospace，
+     不显式写就等于关着。老 WebView 不认这个属性，直接忽略，属于安全降级。 */
+  text-autospace: normal;
 }
 
 header {
   position: sticky; top: 0; z-index: 10;
-  background: rgba(10,10,15,.92); backdrop-filter: blur(12px);
-  padding: 12px 16px; border-bottom: 1px solid var(--border);
+  background: var(--chrome); backdrop-filter: blur(12px);
+  padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
 }
-header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-.status { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+header h1 { font-size: var(--fs-xl); margin: 0; font-weight: 600; }
+.status { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .dot.off { background: var(--red); }
 
-main { padding: 12px 14px; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin-bottom: 10px; }
+/* 左右留白跟 header 对齐（原来 main 是 14px、header 是 16px，标题和卡片错位 2px） */
+main { padding: var(--space-3) var(--space-4); }
+.card {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: var(--space-4); margin-bottom: var(--space-3);
+  /* 深色底上 1.37:1 的描边几乎看不见，靠顶边一道高光把卡片「抬」起来 */
+  box-shadow: inset 0 1px 0 var(--card-hi);
+}
 .group { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; }
 .group .info { min-width: 0; flex: 1; }
-.group .name { font-weight: 600; font-size: 15px; }
-.group .now { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group .chev { color: var(--muted); transition: transform .2s; font-size: 12px; margin-left: 10px; }
+.group .name { font-weight: 600; font-size: var(--fs-lg); }
+.group .now { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group .chev { color: var(--muted); transition: transform .2s; font-size: var(--fs-sm); margin-left: var(--space-3); }
 .group.open .chev { transform: rotate(90deg); }
-.nodes { display: none; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.nodes { display: none; margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-2); }
 .nodes.show { display: block; }
-.node { padding: 10px 8px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: 8px; }
+.node { padding: 10px var(--space-2); border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: var(--space-2); transition: background-color .15s ease; }
 .node:active { background: var(--card2); }
-.node.sel { background: rgba(99,102,241,.15); color: #a5b4fc; }
+.node.sel { background: var(--accent-soft); color: var(--accent-text); }
+/* .node:active 和 .node.sel 同权重，选中行按下时得单独给反馈，否则点了没反应 */
+.node.sel:active { background: var(--accent-soft-2); }
 .node .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node .tick { color: var(--green); font-size: 12px; flex-shrink: 0; }
+.node .tick { color: var(--green); font-size: var(--fs-sm); flex-shrink: 0; }
 
 nav {
   position: fixed; bottom: 0; left: 0; right: 0;
-  background: rgba(15,15,22,.96); backdrop-filter: blur(12px);
+  background: var(--chrome); backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
   display: flex; padding-bottom: env(safe-area-inset-bottom);
 }
 nav button {
+  position: relative;
   flex: 1; background: none; border: 0; color: var(--muted);
-  padding: 10px 0 8px; font-size: 11px;
+  padding: 10px 0 8px; font-size: var(--fs-xs);
   display: flex; flex-direction: column; align-items: center; gap: 3px;
+  transition: color .15s ease;
 }
-nav button.on { color: var(--accent); }
-nav button .ic { font-size: 19px; line-height: 1; }
+/* 原来选中态只靠 --accent 变色，4.27:1 不过 AA，而且没有形状上的指示 */
+nav button.on { color: var(--accent-text); }
+nav button.on::before {
+  content: ''; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 22px; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent-base);
+}
+nav button .ic { font-size: 19px; line-height: 1; transition: transform .12s ease; }
+nav button:active .ic { transform: scale(.9); }
 
 input, textarea {
-  width: 100%; background: var(--card2); border: 1px solid var(--border);
-  border-radius: 10px; padding: 12px; color: var(--text); font-size: 15px; margin-bottom: 4px;
-  font-family: inherit;
+  width: 100%; background: var(--card2); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); padding: var(--space-3); color: var(--text); font-size: var(--fs-lg);
+  margin-bottom: var(--space-1); font-family: inherit;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
-input:focus, textarea:focus { outline: none; border-color: var(--accent); }
-label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px; }
-.btn { width: 100%; background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 13px; font-size: 15px; font-weight: 600; margin-top: 16px; }
-.btn:active { opacity: .85; }
-.btn.ghost { background: var(--card2); color: var(--text); margin-top: 8px; }
-.btn:disabled { opacity: .5; }
-.hint { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
-.hint code { background: var(--card2); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+input:focus, textarea:focus {
+  outline: none; border-color: var(--accent-base); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+label { display: block; font-size: var(--fs-sm); color: var(--muted); margin: var(--space-4) 0 6px; }
+/* ── 按钮：结构层 ────────────────────────────────────────────────
+   结构层只管尺寸 / 圆角 / 字体，颜色全交给下面的「风格层」（[data-btn-style] 各组）。
+   拆开的理由：4 套风格 × 3 个层级（默认 / 主 / 次），每层写完整声明就是 12 段
+   几乎相同的代码，改一个 padding 要动 12 处。
+   注意结构层**不写 border**：描边风格要加 1px 边框，写进基础规则会让 filled
+   风格（当前默认）每个按钮都矮 2px，等于顺手改了 dark 的观感。 */
+.btn {
+  width: 100%; background: var(--accent-strong); color: #fff;
+  border: 0; border-radius: var(--radius-md);
+  padding: 13px; font-size: var(--fs-lg); font-weight: 600; margin-top: var(--space-4);
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease,
+              box-shadow .15s ease, transform .08s ease, opacity .15s ease;
+}
+.btn:active { background: var(--accent-press); transform: scale(.985); }
+
+/* 次要按钮。全项目 36 处。filled 风格下它的样子跟加这套系统之前**完全一致**。 */
+.btn.ghost { background: var(--card2); color: var(--text); margin-top: var(--space-2); }
+/* ghost 按钮原来只有 opacity:.85，深色底上几乎看不出来，改成提亮一档 */
+.btn.ghost:active { background: var(--border); }
+
+/* 主按钮（filled 风格）：底色跟默认按钮一样，靠高光和投影「浮起来」分主次。
+   刻意不用更亮的底色 —— 更亮意味着白字对比度更低，而 6.29:1 本来就是
+   为了过 AA 才从 #6366f1 换成 #4f46e5 的。 */
+.btn.primary {
+  background: var(--accent-strong); color: #fff;
+  /* 顶边一道亮高光 + 一圈同色系亮边 + 一层投影，三层叠起来才是「主按钮」。
+     单靠 1px 亮边在 filled 风格下几乎看不出来（底色和亮边都是靛蓝，只差 2.11:1），
+     而提亮底色会让白字掉到 4.5 以下，所以只能靠高光和投影。 */
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22),
+              0 0 0 1px var(--accent-light),
+              0 10px 24px -12px var(--accent-base);
+}
+.btn.primary:active { background: var(--accent-press); }
+
+/* 主页主操作。page-proxy.js:391 写的是 class="btn ghost"，跟「刷新」完全同权重，
+   结果主页最重要的动作一点强调都没有；历史页的「立即采样一次」却是实心 accent。
+   用属性选择器把它拉回主按钮，不动 JS。
+   它同时是个「隐式主按钮」，所以下面四套风格里都要跟着当前风格的主按钮走。 */
+.btn.ghost[data-act="test-all"] { background: var(--accent-strong); color: #fff; }
+.btn.ghost[data-act="test-all"]:active { background: var(--accent-press); }
+
+/* ── 风格 2/4：outlined（描边）─────────────────────────────────── */
+[data-btn-style="outlined"] .btn {
+  background: transparent; color: var(--accent-text);
+  border: 1px solid var(--accent-base);
+}
+[data-btn-style="outlined"] .btn:active {
+  background: var(--accent-soft); color: var(--accent-text-2);
+}
+/* 主按钮：同一圈描边，里面铺一层 tint + 一道内高光，比默认按钮「实」一档 */
+[data-btn-style="outlined"] .btn.primary,
+[data-btn-style="outlined"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft); color: var(--accent-text-2);
+  border-color: var(--accent-base);
+  box-shadow: inset 0 0 0 1px var(--accent-light);
+}
+[data-btn-style="outlined"] .btn.primary:active,
+[data-btn-style="outlined"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-soft-2);
+}
+/* 次要按钮：中性描边 + 次要文字，比默认按钮再弱一档 */
+[data-btn-style="outlined"] .btn.ghost {
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--border);
+}
+[data-btn-style="outlined"] .btn.ghost:active {
+  background: var(--card2); color: var(--text);
+}
+
+/* ── 风格 3/4：soft（柔和 / 染色）──────────────────────────────── */
+[data-btn-style="soft"] .btn {
+  background: var(--accent-soft); color: var(--accent-text-2); border: 0;
+}
+[data-btn-style="soft"] .btn:active { background: var(--accent-soft-2); }
+[data-btn-style="soft"] .btn.primary,
+[data-btn-style="soft"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft-2); color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-base);
+}
+/* 按下直接「填实」，是这四套风格里最明确的一次按压反馈 */
+[data-btn-style="soft"] .btn.primary:active,
+[data-btn-style="soft"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-strong); color: #fff;
+}
+[data-btn-style="soft"] .btn.ghost {
+  background: transparent; color: var(--text); border: 0;
+}
+[data-btn-style="soft"] .btn.ghost:active { background: var(--card2); }
+
+/* ── 风格 4/4：ghost（幽灵）────────────────────────────────────── */
+/* 常态只有文字，背景留给 hover / 按下。触屏上没有 hover，所以按下就是唯一反馈。 */
+[data-btn-style="ghost"] .btn {
+  background: transparent; color: var(--text); border: 0; box-shadow: none;
+}
+[data-btn-style="ghost"] .btn:active { background: var(--card2); }
+[data-btn-style="ghost"] .btn.primary,
+[data-btn-style="ghost"] .btn.ghost[data-act="test-all"] {
+  background: var(--accent-soft); color: var(--accent-text); box-shadow: none;
+}
+[data-btn-style="ghost"] .btn.primary:active,
+[data-btn-style="ghost"] .btn.ghost[data-act="test-all"]:active {
+  background: var(--accent-soft-2);
+}
+[data-btn-style="ghost"] .btn.ghost {
+  background: transparent; color: var(--muted); border: 0;
+}
+[data-btn-style="ghost"] .btn.ghost:active { background: var(--card2); color: var(--text); }
+
+/* hover 只给「真的有鼠标」的设备。
+   触屏 WebView 会把 :hover 粘在最后一个点过的元素上（点完一直亮着），
+   所以必须包在 hover:hover 里 —— 直接写 :hover 会让幽灵按钮点完就一直带底色。 */
+@media (hover: hover) {
+  [data-btn-style="filled"] .btn:hover { background: var(--accent-press); }
+  [data-btn-style="filled"] .btn.ghost:hover { background: var(--border); }
+  [data-btn-style="outlined"] .btn:hover { background: var(--accent-soft); }
+  [data-btn-style="outlined"] .btn.ghost:hover { background: var(--card2); color: var(--text); }
+  [data-btn-style="soft"] .btn:hover { background: var(--accent-soft-2); }
+  [data-btn-style="soft"] .btn.ghost:hover { background: var(--card2); }
+  [data-btn-style="ghost"] .btn:hover { background: var(--card2); }
+  [data-btn-style="ghost"] .btn.ghost:hover { background: var(--card2); color: var(--text); }
+}
+
+/* ── 禁用态 ──────────────────────────────────────────────────────
+   只用 opacity 不够：半透明在深色底上仍然「像能点」，而且文字对比度会跟着掉。
+   这里换成中性底 + 次要文字 + not-allowed 光标，三件事同时说「不可用」。
+   选择器里那几个重复项是为了压过上面各风格层的同权重规则（层叠顺序靠后）。 */
+.btn:disabled,
+.btn.primary:disabled,
+.btn.ghost:disabled,
+[data-btn-style] .btn:disabled {
+  background: var(--card2);
+  color: var(--muted);
+  border-color: var(--border);
+  box-shadow: none;
+  opacity: .7;
+  cursor: not-allowed;
+  transform: none;
+}
+.hint { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-3); line-height: 1.6; }
+.hint code { background: var(--card2); padding: 1px 5px; border-radius: var(--radius-xs); font-size: var(--fs-xs); }
 
 .toast {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
-  background: rgba(0,0,0,.88); padding: 12px 20px; border-radius: 10px;
-  font-size: 14px; z-index: 100; pointer-events: none; opacity: 0; transition: opacity .2s;
+  background: var(--toast-bg); padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-size: var(--fs-base); z-index: 100; pointer-events: none; opacity: 0; transition: opacity .2s;
   max-width: 80vw; text-align: center;
 }
 .toast.show { opacity: 1; }
-.empty { text-align: center; color: var(--muted); padding: 50px 20px; font-size: 14px; }
-.spinner { text-align: center; color: var(--muted); padding: 40px; font-size: 14px; }
+.empty { text-align: center; color: var(--muted); padding: calc(var(--space-6) * 2) var(--space-5); font-size: var(--fs-base); }
+.spinner { text-align: center; color: var(--muted); padding: 40px; font-size: var(--fs-base); }
 
 /* ---------- 下拉刷新指示器 ---------- */
 /* 固定在顶部、不占文档流，避免撑高页面把 scrollY 顶出 0 导致手势自我打断 */
@@ -101,9 +397,9 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--muted);
-  background: rgba(10,10,15,.92);
+  background: var(--chrome);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
   transform: translateY(-100%);
@@ -116,7 +412,7 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   transition: transform .2s ease;
   line-height: 1;
 }
-#pull-indicator.ready { color: var(--accent); }
+#pull-indicator.ready { color: var(--accent-text); }
 #pull-indicator.ready .pull-arrow { transform: rotate(180deg); }
 #pull-indicator.refreshing .pull-arrow,
 #pull-indicator.done .pull-arrow {
@@ -125,7 +421,7 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   height: 14px;
   font-size: 0;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: var(--accent-base);
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }
@@ -135,69 +431,73 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   border-color: transparent;
   width: auto;
   height: auto;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--green);
 }
 #pull-indicator.done .pull-arrow::before { content: '✓'; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- 流量历史页 ---------- */
-.hist-head { padding: 2px 2px 10px; }
-.hist-title { font-size: 17px; font-weight: 600; }
-.hist-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+/* 原来这里是 padding:2px 2px 10px —— 多出来的 2px 就是在手工补 main 的 14px，
+   现在 main 统一成 16px，这个补丁可以去掉了 */
+.hist-head { padding: 0 0 var(--space-3); }
+.hist-title { font-size: var(--fs-xl); font-weight: 600; }
+.hist-sub { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-1); }
 
-.hist-range { display: flex; gap: 6px; margin-bottom: 10px; }
+.hist-range { display: flex; gap: var(--space-2); margin-bottom: var(--space-3); }
 .hist-range button {
-  flex: 1; padding: 9px 4px; border-radius: 10px; font-size: 13px;
+  flex: 1; padding: 9px 4px; border-radius: var(--radius-md); font-size: var(--fs-md);
   border: 1px solid var(--border); background: var(--card); color: var(--muted);
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }
 .hist-range button.on {
-  border-color: var(--accent); background: rgba(99,102,241,.20); color: #c7d2fe;
+  border-color: var(--accent-base); background: var(--accent-soft-2); color: var(--accent-text-2);
 }
 
-.hist-cap { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-.hist-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.hist-k { font-size: 12px; color: var(--muted); }
-.hist-v { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.hist-foot { font-size: 12px; color: var(--muted); margin-top: 10px; }
+.hist-cap { font-size: var(--fs-sm); color: var(--muted); margin-bottom: var(--space-2); }
+.hist-kv { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.hist-k { font-size: var(--fs-sm); color: var(--muted); }
+/* 19px 是随手写的；page-net.js:690 里同一种「大数字」用的是 20px，统一到 20 */
+.hist-v { font-size: var(--fs-2xl); font-weight: 600; font-variant-numeric: tabular-nums; }
+.hist-foot { font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-3); }
 
-.hist-row { display: flex; align-items: center; gap: 7px; padding: 7px 0 3px; }
+.hist-row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) 0 var(--space-1); }
 .hist-row .nm {
-  flex: 1; min-width: 0; font-size: 14px;
+  flex: 1; min-width: 0; font-size: var(--fs-base);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .hist-row .val {
-  flex-shrink: 0; font-size: 12px; color: var(--muted);
+  flex-shrink: 0; font-size: var(--fs-sm); color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.hist-ic { flex-shrink: 0; font-size: 14px; line-height: 1; width: 18px; text-align: center; }
+.hist-ic { flex-shrink: 0; font-size: var(--fs-base); line-height: 1; width: 18px; text-align: center; }
 .hist-rank {
   flex-shrink: 0; width: 18px; text-align: center;
-  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.hist-bar { height: 5px; border-radius: 3px; background: var(--card2); overflow: hidden; }
+.hist-bar { height: 5px; border-radius: var(--radius-xs); background: var(--card2); overflow: hidden; }
 .hist-bar > i {
-  display: block; height: 100%; border-radius: 3px;
-  background: linear-gradient(90deg, #6366f1, #818cf8);
+  display: block; height: 100%; border-radius: var(--radius-xs);
+  background: linear-gradient(90deg, var(--accent-base), var(--accent-light));
   transition: width .25s ease;
 }
 
 .hist-days { display: flex; align-items: flex-end; gap: 3px; height: 88px; }
 .hist-days .col {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: flex-end; gap: 4px;
+  align-items: center; justify-content: flex-end; gap: var(--space-1);
 }
 .hist-days .bar {
-  width: 100%; border-radius: 4px 4px 0 0;
-  background: linear-gradient(180deg, #818cf8, #6366f1);
+  width: 100%; border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  background: linear-gradient(180deg, var(--accent-light), var(--accent-base));
 }
 .hist-days .lb {
   font-size: 10px; color: var(--muted); line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
 
-.hist-empty { text-align: center; color: var(--muted); padding: 24px 12px 14px; font-size: 14px; line-height: 1.7; }
-.hist-warn { font-size: 14px; font-weight: 600; color: #fbbf24; }
+.hist-empty { text-align: center; color: var(--muted); padding: var(--space-6) var(--space-3) var(--space-4); font-size: var(--fs-base); line-height: 1.7; }
+.hist-warn { font-size: var(--fs-base); font-weight: 600; color: var(--amber); }
 
 /* ---------- 切节点状态反馈 ---------- */
 /* 每个节点行右侧固定留一格，三种状态都占同一个位置，避免文字长短把行高顶歪 */
@@ -205,12 +505,14 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   flex-shrink: 0;
   min-width: 70px;
   text-align: right;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
   white-space: nowrap;
+  /* 延迟数字是会变动的，不做等宽数字的话 42ms→118ms 会把整列顶歪 */
+  font-variant-numeric: tabular-nums;
 }
-.node.switching { background: rgba(99,102,241,.10); }
-.node.switching .sw { color: var(--accent); animation: oc-fade-in .18s ease both; }
+.node.switching { background: var(--accent-soft); }
+.node.switching .sw { color: var(--accent-text); animation: oc-fade-in .18s ease both; }
 .node.switched { background: rgba(34,197,94,.12); }
 .node.switched .sw { color: var(--green); animation: oc-fade-in .18s ease both; }
 .node.failed { background: rgba(239,68,68,.12); }
@@ -224,7 +526,7 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   margin-right: 5px;
   vertical-align: -1px;
   border: 2px solid var(--border);
-  border-top-color: var(--accent);
+  border-top-color: var(--accent-base);
   border-radius: 50%;
   animation: oc-spin .8s linear infinite;
 }
@@ -234,19 +536,19 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
 
 /* ---------- 首次引导 ---------- */
 .oc-hl {
-  box-shadow: 0 0 0 3px var(--accent), 0 0 16px rgba(99,102,241,.55) !important;
-  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px var(--accent-base), 0 0 16px var(--glow-accent) !important;
+  border-color: var(--accent-base) !important;
   transition: box-shadow .2s ease;
 }
 #oc-onboard {
   position: fixed;
   top: 0; right: 0; bottom: 0; left: 0;
   z-index: 9999;
-  background: rgba(5,5,10,.62);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: var(--space-4);
   overflow: auto;
   animation: oc-fade-in .2s ease both;
 }
@@ -254,36 +556,202 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   width: 100%;
   max-width: 380px;
   background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 18px;
-  box-shadow: 0 18px 48px rgba(0,0,0,.6);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  /* 内边距比 .card 大一圈，让弹窗跟普通卡片分出层次 */
+  padding: var(--space-5);
+  box-shadow: var(--shadow-pop);
   animation: oc-fade-in .22s ease both;
 }
-.oc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.oc-title { font-size: 17px; font-weight: 600; line-height: 1.4; }
+.oc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.oc-title { font-size: var(--fs-xl); font-weight: 600; line-height: 1.4; }
+/* 28px 的关闭按钮低于 44px 的最小点击区，放大到 32px */
 .oc-x {
   flex-shrink: 0;
-  width: 28px; height: 28px;
-  border: 0; border-radius: 8px;
+  width: 32px; height: 32px;
+  border: 0; border-radius: var(--radius-sm);
   background: var(--card2); color: var(--muted);
-  font-size: 15px; line-height: 1;
+  font-size: var(--fs-lg); line-height: 1;
 }
-.oc-body { font-size: 13px; color: var(--muted); line-height: 1.7; margin-top: 8px; }
+.oc-body { font-size: var(--fs-md); color: var(--muted); line-height: 1.7; margin-top: var(--space-2); }
 .oc-body p { margin: 0 0 6px; }
 .oc-body b { color: var(--text); font-weight: 600; }
-.oc-step { font-size: 11px; color: var(--muted); margin-top: 12px; }
-.oc-dots { display: flex; gap: 6px; margin-top: 12px; }
+.oc-step { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--space-3); }
+.oc-dots { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 .oc-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
-.oc-dots i.on { background: var(--accent); }
-.oc-actions { display: flex; gap: 8px; margin-top: 14px; }
+.oc-dots i.on { background: var(--accent-base); }
+.oc-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
 .oc-actions .btn { margin-top: 0; flex: 1; }
-.oc-busy { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px 0; font-size: 14px; color: var(--muted); }
-.oc-ok { color: var(--green); font-size: 14px; line-height: 1.6; padding: 6px 0; }
-.oc-err { color: var(--red); font-size: 14px; line-height: 1.6; padding: 6px 0; }
-.oc-err-sub { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.7; }
+.oc-busy { display: flex; align-items: center; justify-content: center; gap: var(--space-2); padding: 18px 0; font-size: var(--fs-base); color: var(--muted); }
+.oc-ok { color: var(--green); font-size: var(--fs-base); line-height: 1.6; padding: 6px 0; }
+.oc-err { color: var(--red); font-size: var(--fs-base); line-height: 1.6; padding: 6px 0; }
+.oc-err-sub { font-size: var(--fs-sm); color: var(--muted); margin-top: 6px; line-height: 1.7; }
 
 /* 用户明确表态「少动效」时，动画全部降级成瞬切，功能不受影响 */
+/* ---------- 分段选择器（设置页的「主题」「按钮风格」） ---------- */
+/* 不用 <select>：三四个选项用下拉要点两次，分段选择器一次到位，而且当前项
+   一直可见 —— 设置项和它的当前值应该待在同一屏（AOSP 设置设计指南）。
+   它故意不叫 .btn：按钮风格是用户可切的，而选择器本身必须永远清楚。 */
+.seg { display: flex; gap: var(--space-2); }
+.seg button {
+  flex: 1; min-width: 0;
+  padding: 10px 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card2);
+  color: var(--muted);
+  font-size: var(--fs-md);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease,
+              transform .08s ease;
+}
+.seg button.on {
+  border-color: var(--accent-base);
+  background: var(--accent-soft-2);
+  color: var(--accent-text-2);
+}
+.seg button:active { transform: scale(.98); }
+
+/* ══════════════════════════════════════════════════════════════════
+   设置页的折叠分组（page-settings.js 的 6 个 <section class="group">）
+
+   为什么选择器写成 section[data-group] 而不是裸 .group：
+   `.group` 这个类名在 page-proxy.js（策略组）和 page-sub.js（订阅行）里
+   已经在用，语义完全不同（那两处是「一行」不是「一个折叠区」）。
+   设置页的分组带 data-group 属性，用属性选择器就把两边彻底隔开了，
+   不用去改那两个文件的类名，也不会误伤。
+
+   层级：组头 15px/600/--text + 右箭头（可点），组内字段 12px/400/--muted
+   （不可点）。区分靠「能不能点 + 有没有箭头 + 有没有摘要」，不靠颜色 ——
+   深色主题下 --text 和 --muted 的差别在低亮度屏幕上会糊掉，而且
+   WCAG 1.4.1 不允许只靠颜色传达状态。
+   ══════════════════════════════════════════════════════════════════ */
+section[data-group] {
+  /* 必须显式写 display:block。上面 186 行那条裸 .group 规则是给代理页 / 订阅页
+     的「一行」用的（display:flex + space-between），而设置页复用了同一个类名。
+     不覆盖的话 section 会变成 flex 容器，组头和组体被排成左右两列 —— headless
+     Chrome 实测：组头跑到内容中间、字段全挤到右边，整页不可用。 */
+  display: block;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  /* 深色底上 1.37:1 的描边几乎看不见，靠顶边一道高光把卡片「抬」起来 */
+  box-shadow: inset 0 1px 0 var(--card-hi);
+  margin-bottom: var(--space-3);
+  overflow: hidden;              /* 组头按下时的高光不要溢出圆角 */
+}
+
+/* 组头：整行可点，48px 是安卓无障碍的触控下限（iOS 是 44pt） */
+section[data-group] .group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-3) var(--space-4);
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+section[data-group] .group-head:active { background: var(--card2); }
+/* 标题不被压扁；摘要吃掉剩余空间。
+   设计文档写的是 max-width:55%，实测在「SSH 订阅管理」这种长标题下会把摘要
+   压成「root@192.168.1.1:…」（主机和端口都被吃掉），反而不如让它用满剩余空间、
+   真的放不下再省略号。 */
+section[data-group] .group-title { flex: 0 0 auto; }
+section[data-group] .group-sum {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 箭头只占一个字形宽，避免「▾」和「▴」宽度不同导致组头轻微抖动 */
+section[data-group] .group-chevron {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+/* 箭头直接换字形，不用 transform:rotate()。
+   为什么不用旋转：旋转方案依赖「▾ 是默认态、展开时转 180°」这个前提，而首帧的
+   aria-expanded 是按配置推导的（可能是 false）。CSS 加载顺序或状态推导一旦出岔子，
+   箭头就会和实际展开状态反着指 —— 本次实测就遇到过「已展开却显示 ▲」。
+   换字形没有这层耦合：字形本身就是状态，且同样满足 WCAG 1.4.1（不靠颜色）。 */
+section[data-group] .group-head[aria-expanded="true"] .group-chevron::before {
+  content: "▴";
+}
+section[data-group] .group-head[aria-expanded="false"] .group-chevron::before {
+  content: "▾";
+}
+
+/* 折叠动画：grid-template-rows 0fr → 1fr，不用测高度。
+   拍错数字的 max-height 降级是「内容被裁掉」；grid 的降级只是「没动画但
+   功能正确」。
+
+   ⚠️ 这里必须多一层 .group-inner，不能把 0fr/1fr 直接写在 .group-body 上：
+   0fr 要生效，承载它的元素得是**网格项**（grid item）—— 也就是它自己得被
+   父级 grid 容器排布。而 .group-body 本身就是那个 grid 容器（display:grid），
+   容器自己的 grid-template-rows 只是描述「里面怎么分行」，折不起来。
+   实测：直接写在 .group-body 上时 grid-template-rows 被解析成一堆像素轨道
+   （18px 45px 40px …），折叠组高度 561px，一点没折。
+
+   overflow:hidden 同样关键：网格项的 min-height:auto 在 overflow 非 visible
+   时按 0 算，否则 0fr 轨道会被内容的最小高度撑住。 */
+section[data-group] .group-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows .25s cubic-bezier(.4, 0, .2, 1);
+}
+section[data-group] .group-inner {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+section[data-group].collapsed .group-body {
+  grid-template-rows: 0fr;
+}
+/* 内容整体的左右留白与主区域对齐（x=16）。放内层 div 上而不是 .group-body 上：
+   .group-body 自己就是 grid 容器，它的 padding 会跟着 0fr 一起被压掉。 */
+section[data-group] .group-inner > *:first-child { margin-top: var(--space-3); }
+section[data-group] .group-inner > *:last-child { margin-bottom: var(--space-4); }
+
+/* 组内操作按钮：和字段同宽，别让它们缩成一小条 */
+section[data-group] .group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+section[data-group] .group-actions .btn { flex: 1 1 auto; margin: 0; }
+/* 危险操作（清除全部配置）单独一段，和上面的常规设置拉开距离 */
+section[data-group] .group-danger {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* 老 WebView 兜底：inert 是 Chrome 102+ 才有。transitionend 之后（动画已经
+   结束，不会再「啪」地闪一下）加 .no-inert，用 visibility 把内容从 Tab 序列
+   和 TalkBack 里彻底摘掉 —— overflow:hidden + 0fr 只是视觉裁剪，DOM 里的
+   input 仍然能被 Tab 聚焦、仍然会被读屏读出来。 */
+section[data-group].no-inert .group-body {
+  visibility: hidden;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .node.switching .sw,
   .node.switched .sw,
@@ -292,5 +760,21 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px
   #oc-onboard,
   .oc-card,
   .oc-hl { animation: none !important; transition: none !important; }
+  /* 这次新加的过渡也要一起降级 */
+  .node,
+  .btn,
+  .btn.ghost,
+  nav button,
+  nav button .ic,
+  input,
+  textarea,
+  .hist-range button,
+  .seg button,
+  /* 折叠分组：动效跟随系统偏好，关过渡后展开/收起直接跳变 */
+  section[data-group] .group-body { transition: none !important; }
+  .btn:active,
+  .btn.ghost:active,
+  .seg button:active,
+  nav button:active .ic { transform: none !important; }
   .sw-spin { animation-duration: 2.5s; }
 }

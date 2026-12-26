@@ -78,6 +78,16 @@
     });
   }
 
+  // i18n 取词。宿主（OCApp.t → OCI18n.t）没就绪时退回 key 本身，页面不至于白屏。
+  // 支持插值：t('sub.used', a, b, c) 原样转发给宿主。
+  function t(key) {
+    var oc = ocApp();
+    if (oc && typeof oc.t === 'function') {
+      try { return oc.t.apply(null, arguments); } catch (e) { /* 落到 key */ }
+    }
+    return key;
+  }
+
   function toast(msg, ms) {
     var oc = ocApp();
     if (oc && typeof oc.toast === 'function') {
@@ -89,16 +99,16 @@
   function ssh(cmd, timeoutMs) {
     var oc = ocApp();
     if (!oc || typeof oc.ssh !== 'function') {
-      return Promise.reject(new Error('宿主桥未就绪（缺少 OCApp.ssh）'));
+      return Promise.reject(new Error(t('sub.bridgeNotReady')));
     }
     return Promise.resolve(oc.ssh(cmd, timeoutMs || T_SSH)).then(function (r) {
-      if (!r || typeof r !== 'object') throw new Error('SSH 无返回');
+      if (!r || typeof r !== 'object') throw new Error(t('sub.sshNoResponse'));
       return r;
     });
   }
 
   function errText(e) {
-    if (!e) return '未知错误';
+    if (!e) return t('common.unknownError');
     return e.message ? String(e.message) : String(e);
   }
 
@@ -142,7 +152,7 @@
 
   function maskUrl(u) {
     var s = String(u == null ? '' : u);
-    if (!s) return '（空地址）';
+    if (!s) return t('sub.emptyAddress');
     return s.length > MASK_LEN ? s.slice(0, MASK_LEN) + '...' : s;
   }
 
@@ -245,7 +255,7 @@
         sec: o.sec,
         idx: o.idx,
         path: 'openclash.' + o.sec,
-        name: o.name || ('订阅 ' + (i + 1)),
+        name: o.name || t('sub.defaultName', i + 1),
         nameRaw: o.name,
         address: o.address,
         enabled: triState(o.enabled),
@@ -315,20 +325,20 @@
 
     if (total > 0) {
       var pct = Math.min(100, (used / total) * 100);
-      out.push('已用 ' + fmtBytes(used) + ' / ' + fmtBytes(total) + '（' + pct.toFixed(1) + '%）');
+      out.push(t('sub.used', fmtBytes(used), fmtBytes(total), pct.toFixed(1)));
     } else {
-      out.push('已用 ' + fmtBytes(used) + '（套餐未标总量）');
+      out.push(t('sub.noTotal', fmtBytes(used)));
     }
 
     if (expire > 0) {
       var d = fmtDate(expire);
       var days = Math.ceil((expire * 1000 - Date.now()) / 86400000);
-      var tail = '到期 ' + d;
-      if (days < 0) tail += '（已过期）';
-      else if (days <= 30) tail += '（剩 ' + days + ' 天）';
+      var tail = t('sub.expires', d);
+      if (days < 0) tail += t('sub.expired');
+      else if (days <= 30) tail += t('sub.daysLeft', days);
       out.push(tail);
     } else {
-      out.push('无到期时间');
+      out.push(t('sub.noExpiry'));
     }
     return out.join(' · ');
   }
@@ -407,7 +417,7 @@
       if (kv) return { ok: true, info: kv, err: '' };
       if (/subscription-userinfo/i.test(text)) return { ok: true, info: null, err: '' };
       var e = String(r.err || '').trim() || String(r.out || '').trim();
-      return { ok: false, info: null, err: e ? e.slice(0, 160) : ('命令退出码 ' + r.code) };
+      return { ok: false, info: null, err: e ? e.slice(0, 160) : t('sub.exitCode', r.code) };
     }).catch(function (e) {
       return { ok: false, info: null, err: errText(e) };
     });
@@ -489,7 +499,7 @@
         state.confirmDel = null;
       } else {
         state.subErr = rs[0].err;
-        errs.push('订阅列表：' + rs[0].err);
+        errs.push(t('sub.subListErr', rs[0].err));
       }
 
       if (rs[1].ok) {
@@ -497,17 +507,17 @@
         state.currentPath = rs[1].data.current;
       } else {
         state.cfgErr = rs[1].err;
-        errs.push('配置文件：' + rs[1].err);
+        errs.push(t('sub.configErr', rs[1].err));
       }
 
       state.loading = false;
       paint();
-      if (errs.length) toast(errs.join('；'), 4200);
+      if (errs.length) toast(errs.join(t('sub.errJoin')), 4200);
     }).catch(function (e) {
       if (state.dead) return;
       state.loading = false;
       paint();
-      toast('读取失败：' + errText(e), 3600);
+      toast(t('sub.readFailed', errText(e)), 3600);
     });
   }
 
@@ -540,11 +550,11 @@
     setBusy(key, 0);
     ssh('/usr/share/openclash/openclash.sh ' + shq(sub.name) + ' >/dev/null 2>&1 &', T_SSH)
       .then(function () {
-        toast('已触发更新，内核会重启，约 5-30 秒', 3400);
+        toast(t('sub.updateTriggered'), 3400);
         setBusy(key, T_UPDATE_COOLDOWN);
       })
       .catch(function (e) {
-        toast('触发更新失败：' + errText(e), 3400);
+        toast(t('sub.updateFailed', errText(e)), 3400);
         clearBusy(key);
       });
   }
@@ -566,22 +576,23 @@
       var segs = String(r.out || '').split('---UA---');
       var url = (segs[0] || '').trim().split('\n').filter(Boolean).pop() || '';
       var ua = (segs[1] || '').trim().split('\n').filter(Boolean).pop() || '';
-      if (!url) throw new Error('读不到订阅地址（uci 里可能没有 address 项）');
+      if (!url) throw new Error(t('sub.noAddress'));
       return fetchUsage(url, ua);
     }).then(function (res) {
       if (res.info) {
         state.usage[i] = { loading: false, text: usageText(res.info) };
       } else if (res.ok) {
-        state.usage[i] = { loading: false, text: '该机场未提供用量信息' };
+        state.usage[i] = { loading: false, text: t('sub.noUsage') };
       } else {
         state.usage[i] = {
           loading: false,
-          text: '用量查询失败' + (res.err ? '：' + res.err : '')
+          text: res.err ? t('sub.usageFailedWith', res.err) : t('sub.usageFailed')
         };
       }
     }).catch(function (e) {
-      state.usage[i] = { loading: false, text: '用量查询失败：' + errText(e) };
-      toast('用量查询失败：' + errText(e), 3400);
+      var msg = t('sub.usageFailedWith', errText(e));
+      state.usage[i] = { loading: false, text: msg };
+      toast(msg, 3400);
     }).then(function () {
       if (state.dead) return;
       delete state.busy[key];
@@ -601,10 +612,10 @@
 
     ssh(cmd, T_SSH).then(function () {
       state.currentPath = f.path;
-      toast('已切换，内核重启中，约 5-20 秒', 3400);
+      toast(t('sub.switched'), 3400);
       setBusy(key, T_SWITCH_COOLDOWN);
     }).catch(function (e) {
-      toast('切换失败：' + errText(e), 3400);
+      toast(t('common.switchFailed', errText(e)), 3400);
       clearBusy(key);
     });
   }
@@ -622,9 +633,9 @@
     var port = q('#ps-ssh-port') || '22';
     var portNum = parseInt(port, 10);
 
-    if (!pass) { toast('请填写 SSH 密码', 2400); return; }
+    if (!pass) { toast(t('sub.needSshPass'), 2400); return; }
     if (!isFinite(portNum) || portNum < 1 || portNum > 65535) {
-      toast('SSH 端口不合法', 2400);
+      toast(t('sub.badSshPort'), 2400);
       return;
     }
 
@@ -632,7 +643,7 @@
     var oc = ocApp();
     var cur = (oc && oc.cfg) ? oc.cfg : null;
     if (!cur || !cur.host) {
-      toast('请先在「设置」里填好路由器地址', 3000);
+      toast(t('sub.needRouter'), 3000);
       return;
     }
 
@@ -650,7 +661,7 @@
     }
 
     state.showSsh = false;
-    toast(saved ? 'SSH 凭据已保存' : '凭据仅本次会话有效（本地存储写入失败）', saved ? 1800 : 3200);
+    toast(saved ? t('sub.sshSaved') : t('sub.sshSavedSession'), saved ? 1800 : 3200);
     loadAll();
   }
 
@@ -689,7 +700,9 @@
       var code = hasCode ? Number(r.code) : 0;
       if (hasCode && isFinite(code) && code !== 0) {
         var msg = String((r && r.err) || '').trim() || String((r && r.out) || '').trim();
-        throw new Error('命令退出码 ' + code + (msg ? '：' + msg.slice(0, 200) : ''));
+        throw new Error(msg
+          ? t('sub.exitCodeDetail', code, msg.slice(0, 200))
+          : t('sub.exitCode', code));
       }
       return r;
     });
@@ -701,16 +714,16 @@
     var addr = String(f.address == null ? '' : f.address).trim();
     var ua = String(f.ua == null ? '' : f.ua).trim();
 
-    if (!name) return '请填写订阅名称';
-    if (!NAME_RE.test(name)) return '名称只允许字母、数字、下划线、短横线，长度 1-32 位';
-    if (!addr) return '请填写订阅地址';
-    if (!/^https?:\/\//i.test(addr)) return '订阅地址必须以 http:// 或 https:// 开头';
-    if (ua.length > 200) return 'User-Agent 太长了（最多 200 字符）';
+    if (!name) return t('sub.needName');
+    if (!NAME_RE.test(name)) return t('sub.nameInvalid');
+    if (!addr) return t('sub.needAddress');
+    if (!/^https?:\/\//i.test(addr)) return t('sub.badAddress');
+    if (ua.length > 200) return t('sub.uaTooLong');
 
     // 名称同时是下载后的文件名，重名会互相覆盖
     for (var i = 0; i < state.subs.length; i++) {
       if (mode === 'edit' && i === editIdx) continue;
-      if (String(state.subs[i].nameRaw || '') === name) return '已存在同名订阅：' + name;
+      if (String(state.subs[i].nameRaw || '') === name) return t('sub.dupName', name);
     }
     return '';
   }
@@ -806,7 +819,7 @@
 
     var sub = editing ? state.subs[i] : null;
     if (editing && !sub) {
-      toast('这条订阅已经不在了，先刷新一下列表', 3000);
+      toast(t('sub.subGone'), 3000);
       return;
     }
 
@@ -846,12 +859,12 @@
         o.enabled = f.enabled;
         o.autoUpdate = f.autoUpdate;
       }
-      toast((editing ? '已保存：' : '已新增：') + f.name, 2400);
+      toast(t(editing ? 'sub.savedWith' : 'sub.addedWith', f.name), 2400);
       loadAll();
     }).catch(function (e) {
       state.saving = false;
       if (!state.dead) paint();
-      toast('保存失败：' + errText(e), 4600);
+      toast(t('common.saveFailed', errText(e)), 4600);
     });
   }
 
@@ -876,12 +889,12 @@
       deleteSub(i);
       return;
     }
-    var ans = askConfirm('确定删除订阅「' + sub.name + '」？\n删掉后 OpenClash 里这条订阅就没了。');
+    var ans = askConfirm(t('sub.confirmDelete', sub.name));
     if (ans === true) { deleteSub(i); return; }
-    if (ans === false) { toast('已取消删除', 1600); return; }
+    if (ans === false) { toast(t('sub.deleteCancelled'), 1600); return; }
     state.confirmDel = i;
     paint();
-    toast('再点一次「确认删除」', 2400);
+    toast(t('sub.confirmAgain'), 2400);
   }
 
   function deleteSub(i) {
@@ -895,12 +908,12 @@
     runCmd('uci delete ' + shq(sub.path) + ' && uci commit openclash').then(function () {
       state.deleting = null;
       if (state.dead) return;
-      toast('已删除：' + sub.name, 2400);
+      toast(t('sub.deletedWith', sub.name), 2400);
       loadAll();
     }).catch(function (e) {
       state.deleting = null;
       if (!state.dead) paint();
-      toast('删除失败：' + errText(e), 4200);
+      toast(t('common.deleteFailed', errText(e)), 4200);
     });
   }
 
@@ -910,26 +923,26 @@
 
   function topBar() {
     var bits = [];
-    bits.push(state.subs.length + ' 个订阅');
-    bits.push(state.configs.length + ' 个配置');
-    if (state.loading) bits.push('加载中…');
+    bits.push(t('sub.subCount', state.subs.length));
+    bits.push(t('sub.cfgCount', state.configs.length));
+    if (state.loading) bits.push(t('common.loading'));
     var sshToggle = hasSsh()
       ? '<button class="btn ghost" id="ps-ssh-toggle"' +
           ' style="width:auto;margin:0;padding:9px 12px;font-size:13px;flex-shrink:0">' +
-          (state.showSsh ? '收起' : 'SSH') +
+          (state.showSsh ? esc(t('sub.collapse')) : 'SSH') +
         '</button>'
       : '';
     return '' +
       '<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px">' +
         '<div style="min-width:0">' +
-          '<div style="font-weight:600;font-size:15px">订阅管理</div>' +
+          '<div style="font-weight:600;font-size:15px">' + esc(t('sub.title')) + '</div>' +
           '<div class="hint" style="margin-top:2px">' + esc(bits.join(' · ')) + '</div>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-shrink:0">' +
           sshToggle +
           '<button class="btn ghost" id="ps-refresh"' + (state.loading ? ' disabled' : '') +
             ' style="width:auto;margin:0;padding:9px 14px;font-size:13px">' +
-            (state.loading ? '刷新中…' : '刷新') +
+            (state.loading ? esc(t('pull.refreshing')) : esc(t('common.refresh'))) +
           '</button>' +
         '</div>' +
       '</div>';
@@ -941,21 +954,20 @@
     return '' +
       '<div class="card">' +
         '<div style="font-weight:600;font-size:15px">' +
-          (canCancel ? '修改 SSH 凭据' : '需要 SSH 凭据') +
+          esc(canCancel ? t('sub.editSsh') : t('sub.needSsh')) +
         '</div>' +
-        '<div class="hint">订阅更新和配置切换要走 SSH 执行命令（9090 API 不提供这些功能），' +
-          '所以先填一下路由器的登录账号。</div>' +
-        '<label>SSH 用户名</label>' +
+        '<div class="hint">' + esc(t('sub.sshWhy')) + '</div>' +
+        '<label>' + esc(t('sub.sshUser')) + '</label>' +
         '<input id="ps-ssh-user" value="' + esc(c.sshUser || 'root') + '"' +
           ' autocapitalize="none" spellcheck="false" autocomplete="off">' +
-        '<label>SSH 密码</label>' +
-        '<input id="ps-ssh-pass" type="password" placeholder="路由器登录密码"' +
+        '<label>' + esc(t('sub.sshPass')) + '</label>' +
+        '<input id="ps-ssh-pass" type="password" placeholder="' + esc(t('sub.sshPassPh')) + '"' +
           ' autocapitalize="none" spellcheck="false" autocomplete="off">' +
-        '<label>SSH 端口</label>' +
+        '<label>' + esc(t('sub.sshPort')) + '</label>' +
         '<input id="ps-ssh-port" value="' + esc(c.sshPort || '22') + '"' +
           ' inputmode="numeric" autocapitalize="none" spellcheck="false">' +
-        '<button class="btn" id="ps-ssh-save">保存并读取</button>' +
-        (canCancel ? '<button class="btn ghost" id="ps-ssh-cancel">取消</button>' : '') +
+        '<button class="btn" id="ps-ssh-save">' + esc(t('sub.saveAndRead')) + '</button>' +
+        (canCancel ? '<button class="btn ghost" id="ps-ssh-cancel">' + esc(t('common.cancel')) + '</button>' : '') +
       '</div>';
   }
 
@@ -985,37 +997,37 @@
     return '' +
       '<div class="group" style="cursor:default">' +
         '<div class="info">' +
-          '<div class="name">' + (isEdit ? '编辑订阅' : '新增订阅') + '</div>' +
+          '<div class="name">' + esc(isEdit ? t('sub.editSub') : t('sub.addSub')) + '</div>' +
           '<div class="now">' +
-            (isEdit
-              ? '保存后立刻写进 OpenClash 的 config_subscribe'
-              : '名称会同时作为 UCI 选项和下载后的文件名') +
+            esc(isEdit ? t('sub.saveHintEdit') : t('sub.saveHintCreate')) +
           '</div>' +
         '</div>' +
       '</div>' +
-      field('名称（字母 / 数字 / 下划线 / 短横线，1-32 位）', 'ps-f-name', f.name || '', '例如 my-sub') +
-      field('订阅地址（http:// 或 https:// 开头）', 'ps-f-addr', f.address || '', 'https://example.com/subscribe') +
-      field('User-Agent（选填）', 'ps-f-ua', ua, DEFAULT_UA) +
-      checkRow('ps-f-enabled', '启用这条订阅', !!f.enabled) +
-      checkRow('ps-f-auto', '自动更新', !!f.autoUpdate) +
+      field(t('sub.fieldName'), 'ps-f-name', f.name || '', t('sub.namePh')) +
+      field(t('sub.fieldAddress'), 'ps-f-addr', f.address || '', 'https://example.com/subscribe') +
+      field(t('sub.fieldUa'), 'ps-f-ua', ua, DEFAULT_UA) +
+      checkRow('ps-f-enabled', t('sub.fieldEnabled'), !!f.enabled) +
+      checkRow('ps-f-auto', t('sub.fieldAutoUpdate'), !!f.autoUpdate) +
       '<button class="btn" id="ps-f-save"' + (busy ? ' disabled' : '') +
         ' style="margin-top:16px">' +
-        (busy ? '保存中…' : (isEdit ? '保存修改' : '保存并写入')) +
+        (busy ? esc(t('common.saving')) : esc(isEdit ? t('sub.saveEdit') : t('sub.saveCreate'))) +
       '</button>' +
-      '<button class="btn ghost" id="ps-f-cancel"' + (busy ? ' disabled' : '') + '>取消</button>';
+      '<button class="btn ghost" id="ps-f-cancel"' + (busy ? ' disabled' : '') + '>' +
+        esc(t('common.cancel')) + '</button>';
   }
 
   // 原生 confirm 弹不出来时的卡片内二次确认
   function confirmRow(i) {
     return '<div style="margin-top:10px;padding:10px;border-radius:10px;' +
       'background:rgba(239,68,68,.08);border:1px solid rgba(248,113,122,.35)">' +
-      '<div style="font-size:13px;color:#fca5a5">确定删除这条订阅？删了就没有了。</div>' +
+      '<div style="font-size:13px;color:#fca5a5">' + esc(t('sub.confirmDeleteInline')) + '</div>' +
       '<div style="display:flex;gap:6px">' +
         '<button class="btn" data-ps-del-ok="' + i + '"' +
           ' style="margin:8px 0 0;flex:1;padding:9px;font-size:13px;' +
-          'background:#ef4444;color:#fff">确认删除</button>' +
+          'background:#ef4444;color:#fff">' + esc(t('sub.confirmDeleteBtn')) + '</button>' +
         '<button class="btn ghost" data-ps-del-no="' + i + '"' +
-          ' style="width:auto;margin:8px 0 0;padding:9px 14px;font-size:13px;flex:0 0 auto">取消</button>' +
+          ' style="width:auto;margin:8px 0 0;padding:9px 14px;font-size:13px;flex:0 0 auto">' +
+          esc(t('common.cancel')) + '</button>' +
       '</div>' +
     '</div>';
   }
@@ -1028,11 +1040,13 @@
     var delBusy = state.deleting === i;
     var busyAny = !!state.saving || state.deleting !== null;
     var useText = u
-      ? (u.loading ? '查询中…' : u.text)
-      : '点「用量」查询流量与到期时间';
+      ? (u.loading ? t('sub.querying') : u.text)
+      : t('sub.usageHint');
 
-    var enabledText = s.enabled === null ? '状态未知' : (s.enabled ? '已启用' : '已停用');
-    var autoText = s.autoUpdate === null ? '自动更新未知' : (s.autoUpdate ? '自动更新 开' : '自动更新 关');
+    var enabledText = s.enabled === null ? t('sub.statusUnknown')
+      : (s.enabled ? t('sub.enabled') : t('sub.disabled'));
+    var autoText = s.autoUpdate === null ? t('sub.autoUnknown')
+      : (s.autoUpdate ? t('sub.autoOn') : t('sub.autoOff'));
 
     var ops = '';
     if (state.confirmDel === i) {
@@ -1040,11 +1054,11 @@
     } else if (!editing) {
       ops = '<div style="display:flex;gap:6px;margin-top:8px">' +
           '<button class="btn ghost" data-ps-edit="' + i + '"' + (busyAny ? ' disabled' : '') +
-            ' style="margin:0;flex:1;padding:10px;font-size:14px">编辑</button>' +
+            ' style="margin:0;flex:1;padding:10px;font-size:14px">' + esc(t('common.edit')) + '</button>' +
           '<button class="btn" data-ps-del="' + i + '"' + (busyAny ? ' disabled' : '') +
             ' style="width:auto;margin:0;padding:10px 14px;font-size:14px;flex:0 0 auto;' +
             'background:rgba(239,68,68,.14);color:#f8717a;border:1px solid rgba(248,113,122,.45)">' +
-            (delBusy ? '删除中…' : '删除') +
+            (delBusy ? esc(t('sub.deleting')) : esc(t('common.delete'))) +
           '</button>' +
         '</div>';
     }
@@ -1065,11 +1079,11 @@
         '<div style="display:flex;gap:8px;margin-top:12px">' +
           '<button class="btn ghost" data-ps-update="' + i + '"' + (updBusy ? ' disabled' : '') +
             ' style="margin:0;flex:1;padding:11px;font-size:14px">' +
-            (updBusy ? '更新中…' : '更新') +
+            (updBusy ? esc(t('sub.updating')) : esc(t('sub.update'))) +
           '</button>' +
           '<button class="btn ghost" data-ps-usage="' + i + '"' + (useBusy ? ' disabled' : '') +
             ' style="margin:0;flex:1;padding:11px;font-size:14px">' +
-            (useBusy ? '查询中…' : '用量') +
+            (useBusy ? esc(t('sub.querying')) : esc(t('sub.usage'))) +
           '</button>' +
         '</div>' +
         ops +
@@ -1086,17 +1100,17 @@
       ? '<div class="card">' + formBlock('create') + '</div>'
       : '<div class="card" style="padding:10px">' +
           '<button class="btn" id="ps-add" style="margin:0;padding:11px;font-size:14px">' +
-            '+ 新增订阅' +
+            esc(t('sub.addSubBtn')) +
           '</button>' +
         '</div>';
 
     var body;
     if (state.loading && !state.subs.length) {
-      body = '<div class="spinner">正在读取订阅列表…</div>';
+      body = '<div class="spinner">' + esc(t('sub.loadingSubs')) + '</div>';
     } else if (!state.subs.length) {
-      body = '<div class="empty">没有检测到订阅<br>' +
+      body = '<div class="empty">' + esc(t('sub.noSubs')) + '<br>' +
         '<span style="font-size:12px">' +
-          esc(state.subErr || 'OpenClash 里还没有 config_subscribe 订阅项') +
+          esc(state.subErr || t('sub.noSubsHint')) +
         '</span></div>';
     } else {
       body = state.subs.map(subCard).join('');
@@ -1106,24 +1120,24 @@
 
   function cfgSection() {
     if (state.loading && !state.configs.length) {
-      return '<div class="spinner">正在读取配置文件…</div>';
+      return '<div class="spinner">' + esc(t('sub.loadingConfigs')) + '</div>';
     }
     var cur = state.currentPath ? baseName(state.currentPath) : '';
 
     var body;
     if (!state.configs.length) {
       body = '<div class="hint" style="margin-top:8px">' +
-        esc(state.cfgErr || '没有找到 /etc/openclash/config/*.yaml') +
+        esc(state.cfgErr || t('sub.noConfigs')) +
         '</div>';
     } else {
       body = state.configs.map(function (f, i) {
         var cur2 = isCurrent(f);
         var busy = !!state.busy['sw:' + i];
         var right = cur2
-          ? '<span class="tick">当前</span>'
+          ? '<span class="tick">' + esc(t('common.current')) + '</span>'
           : '<button class="btn ghost" data-ps-switch="' + i + '"' + (busy ? ' disabled' : '') +
               ' style="width:auto;margin:0;padding:7px 14px;font-size:13px;flex-shrink:0">' +
-              (busy ? '切换中…' : '切换') +
+              (busy ? esc(t('common.switching')) : esc(t('common.switch'))) +
             '</button>';
         return '<div class="node ' + (cur2 ? 'sel' : '') + '">' +
           '<span class="nm">' + esc(f.file) + '</span>' + right +
@@ -1135,9 +1149,9 @@
       '<div class="card">' +
         '<div class="group">' +
           '<div class="info">' +
-            '<div class="name">配置文件</div>' +
+            '<div class="name">' + esc(t('sub.configFiles')) + '</div>' +
             '<div class="now">' +
-              (cur ? '当前：' + esc(cur) : '当前：未指定（使用默认配置）') +
+              (cur ? t('sub.currentIs', esc(cur)) : t('sub.currentDefault')) +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -1148,13 +1162,13 @@
   function inner() {
     var oc = ocApp();
     if (!oc || typeof oc.ssh !== 'function') {
-      return '<div class="empty">宿主桥未就绪<br>' +
-        '<span style="font-size:12px">缺少 window.OCApp.ssh</span></div>';
+      return '<div class="empty">' + esc(t('sub.bridgeNotReadyTitle')) + '<br>' +
+        '<span style="font-size:12px">' + esc(t('sub.bridgeMissingHint')) + '</span></div>';
     }
     var c = cfg();
     if (!c || !c.host) {
-      return '<div class="empty">还没配置路由器<br><br>' +
-        '<span style="font-size:12px">请先在「设置」里填好路由器地址和 Dashboard Secret</span></div>';
+      return '<div class="empty">' + esc(t('common.noRouter')) + '<br><br>' +
+        '<span style="font-size:12px">' + esc(t('sub.noRouterHint')) + '</span></div>';
     }
     var needSsh = !hasSsh() || state.showSsh;
     return topBar() + (needSsh ? sshCard() : '') + subsSection() + cfgSection();
@@ -1270,10 +1284,16 @@
       });
     });
 
-    // 首次进入自动拉取
-    if (!state.autoLoadDone) {
+    // 首次进入自动拉取。
+    //
+    // autoLoadDone 只在**真的发起过加载**时才置位。以前是先无条件置位、再判断
+    // hasSsh()，于是「首帧 cfg 还没到」（原生从 Keystore 注入配置，走
+    // __ocInitConfig）时这一页会永久锁死：配置到了、页面也重绘了，但仍然不会
+    // 自动拉一次，只能干看着「还没配置路由器」。
+    // 现在没配置时每次 bind() 都重新判断一次（很便宜），配置一到就自动拉。
+    if (!state.autoLoadDone && hasSsh()) {
       state.autoLoadDone = true;
-      if (hasSsh()) loadAll();
+      loadAll();
     }
   }
 
