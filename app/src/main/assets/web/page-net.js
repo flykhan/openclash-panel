@@ -204,9 +204,9 @@
   function renderConnections() {
     return `
       <div id="conn-summary"></div>
-      <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between">
-        <div class="hint" style="margin:0" id="conn-status">${t('net.preparing')}</div>
-        <div class="hint" style="margin:0">${t('net.autoRefresh')}</div>
+      <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div class="hint" style="margin:0;min-width:0" id="conn-status">${t('net.preparing')}</div>
+        <div class="hint" style="margin:0;margin-left:auto;white-space:nowrap">${t('net.autoRefresh')}</div>
       </div>
       <div id="conn-list"><div class="spinner">${t('common.loading')}</div></div>`;
   }
