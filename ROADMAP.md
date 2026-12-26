@@ -150,15 +150,22 @@ ProviderCapabilities: 能力位（groups / switchNode / delay / connections / ru
 **关键点**：JS 侧不再直连 9090，改走原生桥接。这样密钥不进 WebView，后端也可以替换。
 
 内容：
-- [ ] `ProxyProvider` 接口 + `ProviderCapabilities` + `ConnectionInfo` / `RuleEntry`
-- [ ] `MihomoProvider`（搬 `MihomoClient` 的实现 + 新增 `connections()` / `rules()`）
-- [ ] `ProviderFactory`（按 `RouterProfile.backend` 创建，未实现的后端抛异常并降级）
-- [ ] `RouterProfile.backend` 字段（默认 `"mihomo"`）
-- [ ] `AppConfigStore.providerFor()`
-- [ ] 桥接命令：`providerVersion` / `providerGroups` / `providerSwitch` / `providerDelay` / `providerConnections` / `providerRules` / `providerCloseAll`
-- [ ] JS `api()` 改走桥接（保留 fetch 降级，方便浏览器调试）
-- [ ] 设置页加「后端类型」选择
-- [ ] 前端按 `capabilities` 显示/隐藏功能
+- [x] `ProxyProvider` 接口 + `ProviderCapabilities` + `ConnectionInfo` / `RuleEntry`
+- [x] `MihomoProvider`（组合 `MihomoClient` + 新增 `connections()` / `rules()` / `closeConnection()`）
+- [x] `ProviderFactory`（按 `RouterProfile.backend` 创建，未实现的后端抛异常并降级）
+- [x] `RouterProfile.backend` 字段（默认 `"mihomo"`）
+- [x] `AppConfigStore.providerFor()` / `providerForActive()`
+- [x] 桥接命令：`providerVersion` / `providerGroups` / `providerSwitch` / `providerDelay` / `providerConnections` / `providerRules` / `providerCloseAll` / `providerCloseOne` / `providerCapabilities`
+- [x] JS `api()` 改走桥接（保留 fetch 降级，方便浏览器调试）
+- [x] 设置页加「后端类型」选择（sing-box / AdGuard 灰掉）
+- [x] 前端按 `capabilities` 显示/隐藏功能
+
+**实现备注**：
+- `MihomoClient` 一行没动 —— Tile / 通知 / 小组件 / 历史采样依赖它，签名不能变。`MihomoProvider` 组合它。
+- 未实现的后端 `ProviderFactory` 直接抛异常（不返回「能力位全 false 的假 provider」），`AppConfigStore` 兜成 null。
+- JS 侧保留 fetch 降级（浏览器调试用），真机上走桥接。
+- **顺带修了一个存在很久的 bug**：桥信封 id 用 `id` 字段，被 payload 的业务 id 覆盖，导致 `deleteProfile` / `setActive` 的 Promise 永久挂起（点了没反应还不报错）。信封改用保留字段 `__ocId`。
+- 同时修了 `MainActivity` 缺 `WebChromeClient` 导致 `confirm()` 不弹框的问题。
 
 **验收**：
 - 换一个同样跑 mihomo 的路由器（比如 PassWall），填地址密钥就能用，不需要改代码
@@ -204,12 +211,17 @@ ProviderCapabilities: 能力位（groups / switchNode / delay / connections / ru
 **目标**：把「能用」变成「好用」。
 
 内容：
-- [ ] Material You 动态取色（`dynamicColor` + Material3）
+- [ ] Material You 动态取色（`dynamicColor` + Material3 + 把取色结果注入 CSS 变量）
 - [x] 节点收藏：星标常用节点（已在 M1.5 完成）
-- [ ] 切换动画：「正在切换 → 已生效」的明确反馈
-- [ ] 首次引导：三步（填地址 → 填密钥 → 测连通）
-- [ ] 配置导入/导出：换手机不用重填
+- [ ] 切换动画：「切换中 → 已生效」的明确反馈
+- [ ] 首次引导：三步（欢迎 → 填地址密钥 → 测连通）
+- [ ] 配置导入/导出：PBKDF2 + AES-GCM 加密，换手机不用重填
 - [ ] 无障碍：TalkBack 标签、点击区域
+
+**实现备注**：
+- Material You 只影响原生 UI（状态栏/导航栏），前端是 WebView CSS，需要把取色结果通过 `evaluateJavascript` 注入 CSS 变量
+- 配置导出用 PBKDF2WithHmacSHA256（120000 次迭代）+ AES/GCM/NoPadding（256 位密钥）
+- 导入时 `id` 重新生成（避免冲突），`active` 用名字匹配
 
 **验收**：新用户拿到 APK，不看文档能在 1 分钟内完成配置并切一次节点。
 
@@ -224,9 +236,11 @@ ProviderCapabilities: 能力位（groups / switchNode / delay / connections / ru
 
 ---
 
-## 当前状态（2026-12-25 22:25）
+## 当前状态（2026-12-26 10:50）
 
-已发布 **v1.1.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.1.0
+已发布 **v1.2.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.2.0
+
+进行中：**M4 体验打磨**（三个子代理并行：Material You / 切换动画+首次引导 / 配置导入导出）
 
 已完成：
 - M0 清理与开源

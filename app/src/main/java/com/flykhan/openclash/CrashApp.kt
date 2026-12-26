@@ -1,6 +1,7 @@
 package com.flykhan.openclash
 
 import android.app.Application
+import com.google.android.material.color.DynamicColors
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
