@@ -105,3 +105,18 @@ fi
 
 echo
 echo "✅ 构建通过（$MODE）"
+
+# ---------------------------------------------------------------------------
+# 已知构建坑（2026-12-26 实测）
+#
+# 症状：compileDebugUnitTestKotlin 报 Unresolved reference，且【三个测试文件同时报】
+#   （GroupPickerTest + ConfigCipherTest + RouterProberTest 一起报几十上百处）
+# 根因：测试编译的 classpath 指向
+#   app/build/intermediates/runtime_app_classes_jar/debug/bundleDebugClassesToRuntimeJar/classes.jar
+#   并发构建时 clean 会把别人刚写的 jar 删掉/覆盖，jar 里只剩 R 类没有 app 类，
+#   于是所有测试都找不到 main 里的类。
+# 判据：单个测试文件报错 = 代码问题；三个文件同时报错 = 构建并发问题。
+# 处理：等并发构建结束，重跑一次即可（实测连跑 3 次都 0 错误）。
+# 预防：不要用 `clean` + 多任务同一条命令（`clean assembleDebug testDebugUnitTest`），
+#       分开跑。
+# ---------------------------------------------------------------------------
