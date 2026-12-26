@@ -135,14 +135,39 @@ main			  稳定，只接受来自 dev 的合并
 
 **目标**：从「OpenClash 遥控器」变成「代理面板遥控器」。
 
-内容：
-- [ ] 抽 `Provider` 接口：`listGroups()` / `switchNode()` / `traffic()` / `connections()`
-- [ ] 实现 `MihomoProvider`（覆盖 OpenClash / PassWall / 独立 mihomo）
-- [ ] 实现 `SshCommandProvider`（把 SSH 能力抽象成命令执行器）
-- [ ] 前端按 Provider 能力动态显示/隐藏功能
-- [ ] 预留 `SingBoxProvider` / `AdGuardProvider` 的接口位
+**设计**：
 
-**验收**：换一个同样跑 mihomo 的路由器，填地址密钥就能用，不需要改代码。
+```
+ProxyProvider (接口)
+├── MihomoProvider      ← 本期实现，覆盖 OpenClash / PassWall / 独立 mihomo
+├── SingBoxProvider     ← 预留
+└── AdGuardProvider     ← 预留
+
+ProviderCapabilities: 能力位（groups / switchNode / delay / connections / rules / traffic / logs）
+前端按能力位决定显示什么功能
+```
+
+**关键点**：JS 侧不再直连 9090，改走原生桥接。这样密钥不进 WebView，后端也可以替换。
+
+内容：
+- [ ] `ProxyProvider` 接口 + `ProviderCapabilities` + `ConnectionInfo` / `RuleEntry`
+- [ ] `MihomoProvider`（搬 `MihomoClient` 的实现 + 新增 `connections()` / `rules()`）
+- [ ] `ProviderFactory`（按 `RouterProfile.backend` 创建，未实现的后端抛异常并降级）
+- [ ] `RouterProfile.backend` 字段（默认 `"mihomo"`）
+- [ ] `AppConfigStore.providerFor()`
+- [ ] 桥接命令：`providerVersion` / `providerGroups` / `providerSwitch` / `providerDelay` / `providerConnections` / `providerRules` / `providerCloseAll`
+- [ ] JS `api()` 改走桥接（保留 fetch 降级，方便浏览器调试）
+- [ ] 设置页加「后端类型」选择
+- [ ] 前端按 `capabilities` 显示/隐藏功能
+
+**验收**：
+- 换一个同样跑 mihomo 的路由器（比如 PassWall），填地址密钥就能用，不需要改代码
+- JS 侧不再持有密钥明文
+- 现有功能（代理页/状态页/订阅页）不回归
+
+**风险**：
+- JS 侧改造面较大（`api()` 被三个页面调用），返回形状必须兼容
+- 桥接命令一次性加 7 个，Native 和 JS 两侧要同步
 
 ---
 

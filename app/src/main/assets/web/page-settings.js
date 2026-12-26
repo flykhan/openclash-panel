@@ -35,6 +35,15 @@
         </div>
 
         <div class="card">
+          <label>后端类型</label>
+          <select id="f-backend" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:15px">
+            <option value="mihomo">Mihomo / Clash Meta（OpenClash / PassWall）</option>
+            <option value="singbox" disabled>sing-box（未实现）</option>
+            <option value="adguard" disabled>AdGuard Home（未实现）</option>
+          </select>
+          <div class="hint" style="margin-top:6px">目前只支持 mihomo 内核。其他后端会在后续版本加入。</div>
+          <label>路由器名称</label>
+          <input id="f-name" placeholder="比如「家里」「公司」（可留空）" value="">
           <label>Mihomo API 地址</label>
           <input id="f-host" placeholder="192.168.1.1" value="${window.OCApp.esc(c.host || '')}" inputmode="url" autocapitalize="none" spellcheck="false">
           <label>端口</label>
@@ -95,11 +104,22 @@
           // 存到当前激活的路由器（Keystore 加密）；没有路由器就新建一台
           try {
             const active = window.OCApp.activeRouter ? window.OCApp.activeRouter() : null;
+            const nameInput = document.querySelector('#f-name');
+            const typedName = nameInput ? nameInput.value.trim() : '';
+            const backendInput = document.querySelector('#f-backend');
+            const backend = backendInput ? backendInput.value : 'mihomo';
             const profile = Object.assign({}, active || {}, {
-              name: (active && active.name) || '默认',
+              name: typedName || (active && active.name) || '默认',
+              backend: backend,
               host: next.host, port: next.port, apiSecret: next.secret,
               sshUser: next.sshUser, sshPort: next.sshPort, sshPassword: next.sshPassword
             });
+            // 新建状态下不继承当前激活路由器的 id
+            if (creatingNew) { delete profile.id; }
+            if (!profile.host) {
+              window.OCApp.toast('请填写路由器地址');
+              return;
+            }
             await window.OCApp.bridgeCall('saveProfile', { profile: profile });
             await window.OCApp.refreshRouters();
           } catch (e) {
@@ -127,17 +147,27 @@
       }
 
       // 路由器管理
+      // 「添加路由器」只进入新建状态，填完点保存才落盘。
+      // 以前这里会立刻创建一条空记录，误点就留下垃圾数据（地址为空的路由器删都删不掉）。
+      let creatingNew = false;
       const addRouter = document.querySelector('[data-act="add-router"]');
       if (addRouter) {
-        addRouter.addEventListener('click', async () => {
-          try {
-            await window.OCApp.bridgeCall('saveProfile', {
-              profile: { name: '新路由器', host: '', port: '9090', apiSecret: '', sshUser: 'root', sshPort: '22', sshPassword: '' }
-            });
-            await window.OCApp.refreshRouters();
-            window.OCApp.toast('已添加，请填写地址');
-            window.OCApp.reload();
-          } catch (e) { window.OCApp.toast('添加失败: ' + e.message); }
+        addRouter.addEventListener('click', () => {
+          creatingNew = true;
+          const set = (id, v) => { const el = document.querySelector(id); if (el) el.value = v; };
+          set('#f-name', '');
+          set('#f-host', '');
+          set('#f-port', '9090');
+          set('#f-secret', '');
+          set('#f-sshuser', 'root');
+          set('#f-sshport', '22');
+          set('#f-sshpass', '');
+          window.OCApp.toast('填写地址和密钥后点保存');
+          const hostInput = document.querySelector('#f-host');
+          if (hostInput) {
+            hostInput.focus();
+            if (hostInput.scrollIntoView) hostInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
         });
       }
 
@@ -175,8 +205,10 @@
           const su = document.querySelector('#f-sshuser'); if (su) su.value = r.sshUser || 'root';
           const sp = document.querySelector('#f-sshport'); if (sp) sp.value = r.sshPort || '22';
           const sw = document.querySelector('#f-sshpass'); if (sw) sw.value = r.sshPassword || '';
-          const nm = document.querySelector('#f-router-name');
+          const nm = document.querySelector('#f-name');
           if (nm) nm.value = r.name || '';
+          const bk = document.querySelector('#f-backend');
+          if (bk) bk.value = r.backend || 'mihomo';
           window.OCApp.toast('已载入「' + (r.displayName || r.name || r.host) + '」，改完点保存');
         });
       });

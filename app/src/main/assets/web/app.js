@@ -71,8 +71,127 @@
   }
 
   /* ---------- 9090 API ---------- */
-  async function api(path, options) {
+  // 原生桥是否可用：可用时优先走桥（密钥不出原生层），否则降级到 fetch 直连
+  function bridgeAvailable() {
+    return !!(window.OCBridge && typeof window.OCBridge.call === 'function');
+  }
+
+  function preferBridge() {
+    return bridgeAvailable();
+  }
+
+  // 组名/节点名里可能有 % 之类字符，解码失败就按原文用
+  function dec(s) {
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+
+  // 把 RESTful 路径 + options 映射成原生桥命令。
+  // 返回 null 表示本表未覆盖（如 DELETE /connections/:id），调用方走 fetch 降级。
+  function mapToBridge(path, options) {
     options = options || {};
+    const method = String(options.method || 'GET').toUpperCase();
+    let p = String(path || '').split('#')[0];
+    let qs = '';
+    const qi = p.indexOf('?');
+    if (qi !== -1) { qs = p.slice(qi + 1); p = p.slice(0, qi); }
+    if (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
+    const seg = p.split('/').slice(1).map(dec);
+    const q = {};
+    qs.split('&').forEach(function (kv) {
+      if (!kv) return;
+      const i = kv.indexOf('=');
+      const k = i === -1 ? kv : kv.slice(0, i);
+      q[dec(k)] = i === -1 ? '' : dec(kv.slice(i + 1));
+    });
+
+    if (p === '/version' && method === 'GET') {
+      return { cmd: 'providerVersion', payload: {} };
+    }
+    if (p === '/proxies' && method === 'GET') {
+      return { cmd: 'providerGroups', payload: {} };
+    }
+    if (seg[0] === 'proxies' && seg.length === 2 && method === 'PUT') {
+      const body = options.body || {};
+      return { cmd: 'providerSwitch', payload: { group: seg[1], node: body.name } };
+    }
+    if (seg[0] === 'proxies' && seg.length === 3 && seg[2] === 'delay' && method === 'GET') {
+      // 延迟单位与 Clash 的 timeout 一致，都是毫秒
+      return {
+        cmd: 'providerDelay',
+        payload: {
+          node: seg[1],
+          url: q.url || undefined,
+          timeoutMs: parseInt(q.timeout, 10) || 5000,
+        },
+      };
+    }
+    if (p === '/connections' && method === 'GET') {
+      return { cmd: 'providerConnections', payload: {} };
+    }
+    if (p === '/connections' && method === 'DELETE') {
+      return { cmd: 'providerCloseAll', payload: {} };
+    }
+    // 单条断开：原生 providerCloseOne 已实现（mihomo v1.18+ DELETE /connections/{id}）
+    if (seg[0] === 'connections' && seg.length === 2 && method === 'DELETE') {
+      return { cmd: 'providerCloseOne', payload: { id: seg[1] } };
+    }
+    if (p === '/rules' && method === 'GET') {
+      return { cmd: 'providerRules', payload: {} };
+    }
+    if (p === '/providers/capabilities' && method === 'GET') {
+      return { cmd: 'providerCapabilities', payload: {} };
+    }
+    return null;
+  }
+
+  // 桥接结果 -> 原来 res.json() 的形状，调用方完全无感
+  function bridgeResult(cmd, res) {
+    // 兼容两种原生回复：扁平 {ok:true, version:...} 或包裹 {ok:true, data:{...}}
+    const r = (res && res.data && typeof res.data === 'object') ? Object.assign({}, res, res.data) : (res || {});
+    if (cmd === 'providerVersion') return { version: r.version || '' };
+    // page-proxy 要的是 Clash 原生的 {name: {...}} 字典；原生若回数组就转成字典
+    if (cmd === 'providerGroups') {
+      const g = r.groups;
+      if (Array.isArray(g)) {
+        const m = {};
+        g.forEach(function (x) { if (x && x.name) m[x.name] = x; });
+        return { proxies: m };
+      }
+      return { proxies: g || {} };
+    }
+    if (cmd === 'providerDelay') {
+      // 原生失败时回 null 或哨兵值 -1（不是抛错），0/负数都不是合法延迟
+      const raw = r.delay;
+      const delay = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
+      if (isFinite(delay) && delay > 0) return { delay: delay };
+      // 补一个 message，让页面显示「超时/请求失败」而不是「无延迟数据」
+      return { message: r.message || r.error || '超时或请求失败' };
+    }
+    if (cmd === 'providerConnections') {
+      return {
+        connections: r.connections || [],
+        downloadTotal: r.downloadTotal || 0,
+        uploadTotal: r.uploadTotal || 0,
+      };
+    }
+    if (cmd === 'providerRules') return { rules: r.rules || [] };
+    if (cmd === 'providerCapabilities') {
+      return { available: !!r.available, backend: r.backend || '', capabilities: r.capabilities || {} };
+    }
+    // switched / closed / success 都是「操作是否成功」，页面当前不读，原样带回
+    if (cmd === 'providerSwitch' || cmd === 'providerCloseAll' || cmd === 'providerCloseOne') {
+      return { ok: r.switched !== undefined ? !!r.switched : (r.closed !== undefined ? !!r.closed : !!r.success) };
+    }
+    return {};
+  }
+
+  async function apiViaBridge(mapped) {
+    const res = await bridgeCall(mapped.cmd, mapped.payload);
+    return bridgeResult(mapped.cmd, res);
+  }
+
+  // 直连路由器 9090（浏览器调试用；真机上密钥会进 JS，能走桥就别走这里）
+  async function apiDirect(path, options) {
     if (!cfg) throw new Error('未配置路由器');
     const url = 'http://' + cfg.host + ':' + cfg.port + path;
     const headers = { 'Authorization': 'Bearer ' + (cfg.secret || '') };
@@ -93,6 +212,18 @@
     }
     if (res.status === 204) return null;
     return res.json().catch(() => null);
+  }
+
+  async function api(path, options) {
+    options = options || {};
+    // 优先走原生桥（密钥只在原生层）；桥不可用则降级 fetch 直连
+    const mapped = bridgeAvailable() ? mapToBridge(path, options) : null;
+    if (mapped) return apiViaBridge(mapped);
+    // 桥不可用、或本表未覆盖的路径（例如 DELETE /connections/:id）：降级 fetch 直连，保证功能不丢
+    if (bridgeAvailable()) {
+      console.warn('[OC] 桥接未覆盖 ' + (options.method || 'GET') + ' ' + path + '，降级 fetch 直连');
+    }
+    return apiDirect(path, options);
   }
 
   /* ---------- WebSocket ---------- */
@@ -128,7 +259,12 @@
         if (data.ok === false) reject(new Error(data.error || '调用失败'));
         else resolve(data);
       });
-      window.OCBridge.call(JSON.stringify(Object.assign({ id: id, cmd: cmd }, payload || {})));
+      // 信封用保留字段 __ocId，不能用 id —— payload 里常有业务 id（providerCloseOne 的
+      // 连接 id、setActive/deleteProfile 的路由器 id），用 id 会被 payload 覆盖，
+      // 原生回包找不到回调，Promise 永久挂起（页面表现为「点了没反应」）。
+      const body = Object.assign({}, payload || {});
+      delete body.__ocId;
+      window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
     });
   }
 
@@ -488,6 +624,7 @@
     setNetTab: setNetTab,
     reload: render,
     bridgeCall: bridgeCall,
+    preferBridge: preferBridge,
     refreshRouters: refreshRouters,
     routers: function () { return routers; },
     activeRouterId: function () { return activeRouterId; },

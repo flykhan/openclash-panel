@@ -12,8 +12,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.JsResult
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
@@ -84,6 +87,7 @@ class MainActivity : AppCompatActivity() {
             loadUrl(if (forcedView.isNullOrEmpty()) baseUrl else "$baseUrl?view=$forcedView")
         }
 
+        setupChromeClient()
         setupBridge()
 
         // 从 Keystore 加密存储里读配置，注入给前端（替代 localStorage 明文）
@@ -125,6 +129,46 @@ class MainActivity : AppCompatActivity() {
                     "window.__ocInitConfig && window.__ocInitConfig($json)",
                     null
                 )
+            }
+        }
+    }
+
+    /**
+     * WebView 的对话框接管。
+     *
+     * 不设 WebChromeClient 时，`confirm()` 会立刻返回 false 而且根本不弹框 ——
+     * 表现就是「点了删除没反应」。这里用原生 AlertDialog 接管。
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupChromeClient() {
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onJsConfirm(
+                view: WebView,
+                url: String,
+                message: String,
+                result: JsResult
+            ): Boolean {
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage(message)
+                    .setPositiveButton("确定") { _, _ -> result.confirm() }
+                    .setNegativeButton("取消") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsAlert(
+                view: WebView,
+                url: String,
+                message: String,
+                result: JsResult
+            ): Boolean {
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage(message)
+                    .setPositiveButton("知道了") { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
             }
         }
     }
@@ -237,7 +281,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handle(req: JSONObject): JSONObject {
-        val id = req.optString("id")
+        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
+        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
         return when (req.optString("cmd")) {
             "ssh" -> {
                 val r = SshRunner.exec(
@@ -261,12 +306,19 @@ class MainActivity : AppCompatActivity() {
 
     /** 多路由器 + 收藏的桥接处理 */
     private suspend fun handleBridgeCall(req: JSONObject): JSONObject {
-        val id = req.optString("id")
+        // 信封 id 用保留字段 __ocId（payload 里的业务 id 会覆盖它）；旧前端回退读 id
+        val id = req.optString("__ocId").ifEmpty { req.optString("id") }
         val cmd = req.optString("cmd")
         fun ok(extra: JSONObject = JSONObject()) =
             JSONObject().put("id", id).put("ok", true).also { base ->
                 extra.keys().forEach { k -> base.put(k, extra.get(k)) }
             }
+
+        // 后端不可用时明确报错，而不是回一个「真的 0 条」的空数据 —— 
+        // 否则前端分不清「没配路由器」和「路由器返回空列表」
+        fun unavailable(): JSONObject =
+            JSONObject().put("id", id).put("ok", false)
+                .put("error", "未配置路由器或该后端不可用")
 
         return when (cmd) {
             "listProfiles" -> {
@@ -286,6 +338,7 @@ class MainActivity : AppCompatActivity() {
                     sshUser = o.optString("sshUser", "root"),
                     sshPassword = o.optString("sshPassword"),
                     sshPort = o.optString("sshPort", "22"),
+                    backend = o.optString("backend", "mihomo"),
                     favorites = o.optJSONArray("favorites")?.let { a ->
                         (0 until a.length()).map { a.optString(it) }
                     } ?: emptyList()
@@ -313,6 +366,127 @@ class MainActivity : AppCompatActivity() {
                 val p = AppConfigStore.setFavorites(this, req.optString("profileId"), nodes)
                 if (p == null) JSONObject().put("id", id).put("ok", false).put("error", "profile not found")
                 else ok(JSONObject().put("profile", profileToJson(p)))
+            }
+            /* ---------- Provider 抽象（多后端） ---------- */
+
+            "providerCapabilities" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else ok(JSONObject().put("available", true)
+                    .put("backend", p.backend.id)
+                    .put("capabilities", JSONObject()
+                        .put("groups", p.capabilities.groups)
+                        .put("switchNode", p.capabilities.switchNode)
+                        .put("delay", p.capabilities.delay)
+                        .put("connections", p.capabilities.connections)
+                        .put("rules", p.capabilities.rules)
+                        .put("traffic", p.capabilities.traffic)
+                        .put("logs", p.capabilities.logs)
+                        .put("closeConnections", p.capabilities.closeConnections)))
+            }
+            "providerVersion" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val v = p.version()
+                    p.close()
+                    ok(JSONObject().put("version", v ?: ""))
+                }
+            }
+            "providerGroups" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val gs = p.groups()
+                    p.close()
+                    val arr = org.json.JSONArray()
+                    gs.forEach {
+                        arr.put(JSONObject().put("name", it.name).put("type", it.type)
+                            .put("now", it.now).put("all", org.json.JSONArray(it.all)))
+                    }
+                    ok(JSONObject().put("groups", arr))
+                }
+            }
+            "providerSwitch" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val done = p.switchNode(req.optString("group"), req.optString("node"))
+                    p.close()
+                    ok(JSONObject().put("switched", done))
+                }
+            }
+            "providerDelay" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val d = p.delay(req.optString("node"), req.optInt("timeoutMs", 5000))
+                    p.close()
+                    if (d == null) {
+                        ok(JSONObject().put("delay", JSONObject.NULL)
+                            .put("message", "超时或请求失败"))
+                    } else {
+                        ok(JSONObject().put("delay", d))
+                    }
+                }
+            }
+            "providerConnections" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    // 优先走 snapshot：一次请求同时拿到连接列表和累计总量，
+                    // 否则状态页的「本机累计上传/下载」会是 0
+                    val snap = (p as? com.flykhan.openclash.core.ConnectionSnapshotProvider)
+                        ?.connectionSnapshot()
+                    val cs = snap?.connections ?: p.connections()
+                    p.close()
+                    val arr = org.json.JSONArray()
+                    cs.forEach {
+                        arr.put(JSONObject().put("id", it.id).put("host", it.host)
+                            .put("destinationIP", it.destinationIP)
+                            .put("destinationPort", it.destinationPort)
+                            .put("network", it.network).put("type", it.type)
+                            .put("rule", it.rule).put("rulePayload", it.rulePayload)
+                            .put("chains", org.json.JSONArray(it.chains))
+                            .put("upload", it.upload).put("download", it.download)
+                            .put("start", it.start))
+                    }
+                    ok(JSONObject().put("connections", arr)
+                        .put("downloadTotal", snap?.downloadTotal ?: 0L)
+                        .put("uploadTotal", snap?.uploadTotal ?: 0L))
+                }
+            }
+            "providerRules" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val rs = p.rules()
+                    p.close()
+                    val arr = org.json.JSONArray()
+                    rs.forEach {
+                        arr.put(JSONObject().put("type", it.type).put("payload", it.payload)
+                            .put("proxy", it.proxy))
+                    }
+                    ok(JSONObject().put("rules", arr))
+                }
+            }
+            "providerCloseOne" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val done = p.closeConnection(req.optString("id"))
+                    p.close()
+                    ok(JSONObject().put("closed", done))
+                }
+            }
+            "providerCloseAll" -> {
+                val p = AppConfigStore.providerForActive(this)
+                if (p == null) unavailable()
+                else {
+                    val done = p.closeAllConnections()
+                    p.close()
+                    ok(JSONObject().put("closed", done))
+                }
             }
             "historyByNode" -> {
                 val routerId = req.optString("routerId").ifEmpty {
@@ -393,6 +567,7 @@ class MainActivity : AppCompatActivity() {
             .put("sshUser", p.sshUser)
             .put("sshPort", p.sshPort)
             .put("sshPassword", p.sshPassword)
+            .put("backend", p.backend)
             .put("favorites", org.json.JSONArray(p.favorites))
             .put("displayName", p.displayName())
 
