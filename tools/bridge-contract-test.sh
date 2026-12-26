@@ -240,156 +240,8 @@ device_check() {
   fi
 
   # 注入的 JS：逐个 cmd 发请求，断言 __ocId / ok / error / settle
-  JS=$(cat <<'JS'
-(function(){
-  var TIMEOUT = 30000;
-  var seq = 0;
-  var results = [];
-  var cmds = __CMDS__;
-  var pending = {};
+  JS=$(cat tools/bridge-contract-test.js)
 
-  // 直接打原生桥（不经过 app.js 的 bridgeCall），这样才能拿到请求 id 本身
-  // 去断言「回包 id === 请求 id」。app.js 那层的超时在静态检查里单独验。
-  var origReply = window.__ocBridgeReply;
-  window.__ocBridgeReply = function (data) {
-    var id = data && (data.__ocId || data.id);
-    if (id && pending[id]) {
-      var p = pending[id];
-      delete pending[id];
-      clearTimeout(p.timer);
-      p.done(data);
-    }
-    if (typeof origReply === 'function') origReply(data);
-  };
-
-  function callNative(cmd, payload, done) {
-    var id = 'ct' + (++seq);
-    var rec = { cmd: cmd, id: id };
-    var settled = false;
-    pending[id] = {
-      timer: setTimeout(function () {
-        if (settled) return;
-        settled = true;
-        delete pending[id];
-        rec.settled = false;
-        rec.error = 'NO_REPLY_IN_' + TIMEOUT + 'MS';
-        results.push(rec);
-        done();
-      }, TIMEOUT),
-      done: function (data) {
-        if (settled) return;
-        settled = true;
-        rec.settled = true;
-        rec.replyId = data.__ocId !== undefined ? data.__ocId : data.id;
-        rec.idMatch = String(rec.replyId) === String(id);
-        rec.hasOk = typeof data.ok === 'boolean';
-        rec.ok = data.ok;
-        if (data.ok === false) rec.error = data.error || '(失败但没给 error)';
-        else if (data.error) rec.error = data.error;
-        results.push(rec);
-        done();
-      }
-    };
-    try {
-      window.OCBridge.call(JSON.stringify(Object.assign({}, payload, { __ocId: id, cmd: cmd })));
-    } catch (e) {
-      settled = true;
-      delete pending[id];
-      clearTimeout(pending[id] && pending[id].timer);
-      rec.settled = true;
-      rec.threw = String(e && e.message || e);
-      results.push(rec);
-      done();
-    }
-  }
-
-  function emit(cleanup) {
-    console.log('OCCT ' + JSON.stringify({
-      done: true, n: results.length,
-      appLen: (document.getElementById('app') || {}).innerHTML ?
-              document.getElementById('app').innerHTML.length : -1,
-      cleanup: cleanup || [],
-      cmds: cmds,
-      results: results
-    }));
-  }
-
-  var i = 0;
-  function next() {
-    if (i >= cmds.length) {
-      // 收尾：删掉测试可能创建的空 host 垃圾 profile。
-      // saveProfile 的 payload 故意用空 host（不该入库），万一入了就清掉，
-      // 别拿用户的设备当测试垃圾桶。清理失败不影响契约结论，只记在 cleanup 里。
-      var cleanup = [];
-      window.OCBridge.call(JSON.stringify({ __ocId: 'ct-cleanup', cmd: 'listProfiles' }));
-      var orig = window.__ocBridgeReply;
-      setTimeout(function () { emit(cleanup); }, 8000);
-      window.__ocBridgeReply = function (data) {
-        if (typeof orig === 'function') orig(data);
-        var id = data && (data.__ocId || data.id);
-        if (id !== 'ct-cleanup') return;
-        window.__ocBridgeReply = orig;
-        var junk = (data.profiles || []).filter(function (p) { return !p.host; });
-        var j = 0;
-        (function del() {
-          if (j >= junk.length) { emit(cleanup); return; }
-          var p = junk[j++];
-          window.OCBridge.call(JSON.stringify({
-            __ocId: 'ct-del-' + j, cmd: 'deleteProfile', id: p.id
-          }));
-          setTimeout(del, 200);
-        })();
-      };
-      return;
-    }
-  function emit(cleanup) {
-    console.log('OCCT ' + JSON.stringify({
-      done: true, n: results.length,
-      appLen: (document.getElementById('app') || {}).innerHTML ?
-              document.getElementById('app').innerHTML.length : -1,
-      cleanup: cleanup || [],
-      cmds: cmds,
-      results: results
-    }));
-  }
-
-  var i = 0;
-  function next() {
-    if (i >= cmds.length) {
-      // 收尾：删掉测试可能创建的空 host 垃圾 profile（saveProfile 的 payload
-      // 故意用空 host，正常情况下不该入库；万一入了就清掉，别污染用户数据）
-      window.OCBridge.call(JSON.stringify({ __ocId: 'ct-cleanup', cmd: 'listProfiles' }));
-      var t0 = Date.now();
-      var wait = setInterval(function () {
-        if (Date.now() - t0 > 8000) { finish(); return; }
-      }, 200);
-      function finish() { clearInterval(wait); emit(); }
-      // 简化：直接再列一次，删掉 host 为空的
-      var orig = window.__ocBridgeReply;
-      window.__ocBridgeReply = function (data) {
-        if (typeof orig === 'function') orig(data);
-        var id = data && (data.__ocId || data.id);
-        if (id !== 'ct-cleanup') return;
-        window.__ocBridgeReply = orig;
-        var junk = (data.profiles || []).filter(function (p) { return !p.host; });
-        var j = 0;
-        (function del() {
-          if (j >= junk.length) { finish(); return; }
-          var p = junk[j++];
-          window.OCBridge.call(JSON.stringify({ __ocId: 'ct-del-' + j, cmd: 'deleteProfile', id: p.id }));
-          setTimeout(del, 250);
-        })();
-      };
-      return;
-    }
-    var c = cmds[i++];
-    callNative(c.cmd, c.payload || {}, next);
-  }
-  // 等页面真正渲染出来再打（白屏时这些调用也会挂，正好被测出来）
-  setTimeout(next, 800);
-})();
-JS
-)
   # 生成 cmd + 安全 payload 表
   PAYLOADS=$(python3 - "$MAIN" <<'PY'
 import json, re, sys
@@ -442,8 +294,25 @@ for c in cmds:
 print(json.dumps(out, ensure_ascii=False))
 PY
 )
-  JS=${JS/__CMDS__/$PAYLOADS}
+  # 占位符必须还在，否则说明模板被改坏了（比如有人在注释里也写了占位符，
+  # 被上一轮替换提前吃掉 —— 曾导致注入的 JS 是坏的，表现为「60 秒没结果」）
+  case "$JS" in
+    *__CMDS_PLACEHOLDER__*) : ;;
+    *) bad "模板里找不到 __CMDS_PLACEHOLDER__，替换会静默失效"; return 1 ;;
+  esac
+  JS=${JS/__CMDS_PLACEHOLDER__/$PAYLOADS}
+  case "$JS" in
+    *__CMDS_PLACEHOLDER__*) bad "占位符替换后仍有残留"; return 1 ;;
+    *) : ;;
+  esac
   printf '%s' "$JS" > /tmp/oc-contract.js
+  # 注入前先过一遍语法检查：注入进 WebView 的 JS 写错了只会静默失败，
+  # 排查成本极高（表现为「60 秒没结果」而不是「第 137 行少个括号」）
+  if command -v node >/dev/null 2>&1 && ! node --check /tmp/oc-contract.js 2>/tmp/oc-js-err.txt; then
+    bad "注入 JS 语法检查失败（见 /tmp/oc-js-err.txt）"
+    sed 's/^/      /' /tmp/oc-js-err.txt
+    return 1
+  fi
 
   info "冷启动 App 并注入契约测试脚本…"
   adb logcat -c >/dev/null 2>&1
@@ -452,18 +321,19 @@ PY
   B64=$(base64 -w0 /tmp/oc-contract.js)
   adb shell am start -n "$PKG/.MainActivity" --es js_b64 "$B64" >/dev/null 2>&1
 
-  # 等测试跑完（26 个 cmd 串行，每个最长 30s，但正常都是毫秒级）
-  LINE=""
+  # 等测试跑完（26 个 cmd 串行，每个最长 30s，但正常都是毫秒级）。
+  # 结果分片发（logcat 单行上限约 4000 字符），由 tools/bridge-logcat-parse.py
+  # 按序号拼回整包 JSON；拼不出来就继续等。
+  JSON=""
   for _ in $(seq 1 60); do
     sleep 2
-    LINE=$(adb logcat -d -s chromium 2>/dev/null | grep -a 'OCCT ' | tail -1)
-    if printf '%s' "$LINE" | grep -q '"done":true'; then break; fi
+    JSON=$(adb logcat -d -s chromium 2>/dev/null | python3 tools/bridge-logcat-parse.py)
+    [ -n "$JSON" ] && break
   done
-  if [ -z "$LINE" ]; then
-    bad "60 秒内没有收到测试结果（App 没起来 / 注入没生效）"
+  if [ -z "$JSON" ]; then
+    bad "60 秒内没有收到完整测试结果（App 没起来 / 注入没生效 / 分片没拼上）"
     return 1
   fi
-  JSON=$(printf '%s' "$LINE" | sed 's/.*OCCT //' | sed 's/", source:.*$//' | sed 's/"$//')
 
   # 结果判定
   python3 - "$JSON" <<'PY'

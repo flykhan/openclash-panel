@@ -354,14 +354,24 @@
     else console.warn('[OC] 桥接回包无对应请求:', id);
   };
 
-  function bridgeCall(cmd, payload) {
+  function bridgeCall(cmd, payload, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!window.OCBridge || typeof window.OCBridge.call !== 'function') {
         reject(new Error('原生桥不可用'));
         return;
       }
       const id = 'b' + (++bridgeSeq);
+      // 超时兜底：回包漏 id / 原生没回到前端时，Promise 不能永久挂着（页面表现为
+      // 「点了没反应」「按钮一直转」）。30 秒与 ssh() 的 30 秒对齐（ssh 是
+      // (timeoutMs||30000)+5000）。这是最后一道网 —— 它不能让漏 id 不发生，
+      // 但能保证发生了也不会无限转圈，且错误信息带 cmd 便于排障。
+      const timer = setTimeout(() => {
+        bridgePending.delete(id);              // 必须删，否则内存泄漏
+        console.warn('[OC] 桥接超时: ' + cmd + '（' + (timeoutMs || 30000) + 'ms）');
+        reject(new Error('桥接超时: ' + cmd));
+      }, timeoutMs || 30000);
       bridgePending.set(id, (data) => {
+        clearTimeout(timer);
         if (data.ok === false) reject(new Error(data.error || '调用失败'));
         else resolve(data);
       });
@@ -370,7 +380,14 @@
       // 原生回包找不到回调，Promise 永久挂起（页面表现为「点了没反应」）。
       const body = Object.assign({}, payload || {});
       delete body.__ocId;
-      window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
+      try {
+        window.OCBridge.call(JSON.stringify(Object.assign(body, { __ocId: id, cmd: cmd })));
+      } catch (e) {
+        // 同步抛错（桥被拆掉 / JSON 序列化失败）也要 settle，别留下挂起的 Promise
+        clearTimeout(timer);
+        bridgePending.delete(id);
+        reject(new Error('桥接调用失败: ' + cmd + '（' + (e && e.message || e) + '）'));
+      }
     });
   }
 
