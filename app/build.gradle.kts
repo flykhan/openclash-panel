@@ -68,4 +68,25 @@ dependencies {
     // 原生侧 HTTP / WebSocket 客户端
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // ---- 单元测试（纯 JVM，不需要设备 / 模拟器） ----
+    // 只用 junit4：这些测试全是纯函数（GroupPicker / ConfigCipher），
+    // 不需要 Robolectric（体积大、配置复杂），也不跑 androidTest。
+    testImplementation("junit:junit:4.13.2")
+    // 版本跟上面 coroutines-android 对齐，避免同一份协程库出现两个版本
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // main 里的 ConfigCipher 用 org.json.JSONObject，它来自 android.jar。
+    // 单测跑在 JVM 上，AGP 的 mockable android.jar 里所有方法都是 "Stub!" 抛异常，
+    // 所以必须把真实实现放到测试类路径上，否则 ConfigCipher 一个用例都跑不起来。
+    testImplementation("org.json:json:20240303")
+}
+
+tasks.withType<Test>().configureEach {
+    // 默认只在失败时输出，CI / 本地都看不到「到底跑了哪些用例」，
+    // 出现「BUILD SUCCESSFUL 但 0 个测试」这种假绿就没法发现。
+    testLogging {
+        events("passed", "skipped", "failed")
+        showStandardStreams = true
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
