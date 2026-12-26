@@ -3,7 +3,7 @@
 写于 2026-12-26，分支 `feat/polish`，基线 commit `9e621a7`。
 
 输入材料：`PLAN.md`(400) / `CODE_REVIEW.md`(440) / `POSTMORTEM.md`(912) / `DESIGN.md`(413) /
-`RESEARCH.md`(383)，合计 2548 行；外加用户新提的 6 条需求。
+`RESEARCH.md`(383)，合计 2548 行；外加用户新提的 6 条产品需求 + 1 条流程要求（不要问用户，自己干）。
 本文件只做一件事：把上面这些**收敛成一个能一天干完的范围**，并且每条都带验收标准。
 
 > **两份在飞文档的状态**：`docs/SETTINGS_UX.md`、`docs/UI_RESEARCH.md` 在本文件动笔时**尚未落地**
@@ -17,12 +17,13 @@
 
 **版本主题**：`清理 + 国际化 + 视觉`。不是功能版本。
 
-**范围**：9 组交付、38 项任务（对应待办表 53 条）。其中 4 项是用户点名要的
+**范围**：9 组交付、38 项任务（对应待办表 48 条）。其中 4 项是用户点名要的
 （i18n / 设置页树级 / 多主题 / 按钮风格），5 项是稳定性与正确性
 （前台服务、桥接漏斗、小组件鉴权、路由器编辑覆盖、版本号），其余是清理、工程判据和文档勘误。
 
-**工作量实话**：按 §2.1.1 的估算，v1.4.0 约 **10.4 人日**；一天 8 个 agent 并行 ≈ **8 人日**容量。
-**不执行 §5.3 的裁剪线，一天做不完**（实际约需 1.5 天）。裁剪线不是可选项，是计划的一部分。
+**工作量实话**：按 §2.1.1 的估算，v1.4.0 剩余 **≈9.5 人日**（原估 10.3，并行 agent 已落地 1.35）；
+一天 8 个 agent 并行 ≈ **8 人日**容量。**不执行 §5.3 的裁剪线，一天做不完**。
+裁剪线不是可选项，是计划的一部分。
 
 **执行顺序**（详见 §3）：
 
@@ -30,10 +31,10 @@
 Step 0  冻结约定 + 提交在飞改动 + 定历史功能去留        [主代理, 30min]
   │
 Step 1  四条并行线（互不碰同一文件）
-  ├── A  Kotlin 稳定性（服务启动 / 初始化竞态 / 小组件刷新）  [子代理]
+  ├── A  Kotlin 稳定性（startForeground 前置 + 超时提示 + 竞态）[子代理]
   ├── B  MainActivity 回包漏斗 + 版本号 + build-check       [子代理]
-  ├── C  小组件鉴权 + 节点口径统一                          [子代理]
-  └── D  前端 4 页全量翻译 + 视觉主题/按钮风格              [3 子代理]
+  ├── C  小组件 now 兜底 + 缓存 key（鉴权已落地，只验）      [子代理]
+  └── D  前端 4 页全量翻译 + 视觉主题/按钮风格              [5 子代理]
   │
 Step 2  主代理独占集成：app.js + page-settings.js（树级 + 语言 UI + BUG-1）
   │
@@ -42,10 +43,11 @@ Step 3  三条并行线：原生文案 i18n / 桥接契约测试 / 清理与文�
 Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release notes + tag
 ```
 
-**三个 biggest 风险**：设置页重构回归（配置保存是主路径）、i18n 英文变长导致布局溢出、
+**三个最大风险**：设置页重构回归（配置保存是主路径）、i18n 英文变长导致布局溢出、
 并行 agent 抢 gradle 互踩产物。缓解见 §4。
 
-**明确不做**：12 项，见 §6。最重要的一条：**顶栏节点条 + 节点面板（DESIGN B.1）不进 v1.4.0**，
+**明确不做**：29 项（17 项推到后续版本 + 12 项技术上不可行/不建议），见 §6。
+最重要的一条：**顶栏节点条 + 节点面板（DESIGN B.1）不进 v1.4.0**，
 它是 v1.5.0 的地基，塞进来会把这一版从「清理」变成「重写」。
 
 ---
@@ -75,6 +77,26 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 2. 前端 `ws()` 拼的 URL **仍然带 `token=`**（`app.js:259`，注释自己承认了）；
 3. `apiDirect()` 桥未覆盖时**仍然带 `Bearer` 直连 9090**（`app.js:220-249`）。
 
+### 1.1.1 并行 agent 已落地、待验证（未提交，动笔时被我发现）
+
+写这份计划的过程中，`coder-fix` / `i18n-builder` / `visual-designer` 三个 agent 已经把下面 7 项改进了工作区。
+**它们没提交、没真机验证**，所以不算「已完成」，但**不能再派一遍活**：
+
+| 项 | 落地证据（我核对过代码） | 还差什么 |
+|---|---|---|
+| BUG-1 路由器编辑覆盖 | `page-settings.js` 新增模块级 `editingId`，`edit-router` 记 id、保存写该 id、`render()` 时清空；`MainActivity.saveProfile` 侧同步改成「密钥留空 = 不修改」+ 按 id 回落已存值 | 真机：编辑 B 保存，A 不变 |
+| BUG-3 选组算法不一致 | 新增 `core/GroupPicker.kt`，`NodeNotification` / `FailoverGuard` / `SwitchNodeTileService` / `NodeWidgetProvider` 四处共用 | 真机：多 Selector 配置下三处组名一致 |
+| STB-2 初始化被打断 | `NodeMonitorService` 新增独立 `initJob`，`ACTION_SWITCH`/`ACTION_SPEEDTEST` 只取消 `actionJob` | 真机：启动 5 秒内点通知按钮，流量仍在跑 |
+| STB-3 守卫不刷小组件 | `onFailoverSwitched()` 里加了 `WidgetRefresher.refreshAll(this)` | 真机：自动切换后 3 秒内小组件更新 |
+| SEC-3 小组件鉴权 | **方案变了**：不用 `PendingIntent.getService`，改成 128 位随机 token 存 `MODE_PRIVATE` SharedPreferences，广播带 token、接收侧比对 | 真机：无 token 的广播切不动；小组件点击仍能切 |
+| FEAT-1 i18n 基础设施 | `i18n.js` 187 行，zh-CN/en 各 30 key，`missing()`/`count()`/`oc:langchange` 齐全 | 批量翻译（FEAT-2） |
+| FEAT-4 语言切换（部分） | `page-settings.js` 加了语言卡片 + `#f-lang` change 处理 | 主题/按钮选择器还没加 |
+
+> **SEC-3 的方案变更要特别注意**：`PendingIntent.getCreatorPackage()` 在 `onReceive` 里拿不到
+> （收到的是 `Intent` 不是 `PendingIntent`），所以 token 方案是合理的替代。
+> 但它的前提是「token 不泄露」——**必须确认 token 不进 `debug.log`、不进通知、不进任何回包**。
+> 这条要加进 D3 的验收。
+
 ### 1.2 全量待办表
 
 价值/成本口径：价值 = 对用户或代码库的实际收益；成本 = 一人日（极小 <0.25，小 ≈0.5，中 ≈1，大 ≥2）。
@@ -85,7 +107,7 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 |---|---|---|---|---|---|---|
 | SEC-1 | 桥接回包无统一漏斗：15 处手拼 `JSONObject().put("ok")`，13 处带 id，2 处漏（含 `ssh()` 必然触发） | POSTMORTEM 问题2 P0 | 安全/重构 | 高 | 中 | **v1.4.0** |
 | SEC-2 | `bridgeCall()` 无超时（`ssh()` 有 30s），回包丢失 → Promise 永久挂起 | POSTMORTEM 问题2 P0 | 安全/体验 | 高 | 极小 | **v1.4.0** |
-| SEC-3 | 小组件 `exported="true"` + `ACTION_PICK` 无鉴权，任意 App 可切用户节点 | CODE_REVIEW P1-4 | 安全 | 高 | 小 | **v1.4.0** |
+| SEC-3 | 小组件 `exported="true"` + `ACTION_PICK` 无鉴权，任意 App 可切用户节点 | CODE_REVIEW P1-4 | 安全 | 高 | 小 | 已修（待验证） |
 | SEC-4 | `apiDirect()` 桥未覆盖路径带 `Bearer` 直连，是条后门 | PLAN B1-7 | 安全 | 中 | 极小 | **v1.4.0** |
 | SEC-5 | 前端 WS URL 明文带 token（mihomo 只支持 query 传 token） | PLAN B1-5 | 安全 | 中 | 大 | v1.5.0 |
 | SEC-6 | JS 内存持密钥（架构性残留，无法在现有 WS/SSH 方案下消除） | 本文 §1.1 | 安全/文档 | 中 | 极小 | **v1.4.0**（写进已知限制） |
@@ -94,9 +116,9 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 
 | # | 项 | 来源 | 类型 | 价值 | 成本 | 建议版本 |
 |---|---|---|---|---|---|---|
-| BUG-1 | **编辑非激活路由器 → 保存写到了激活路由器**（多路由器用户改错配置，下次连不上才发现） | DESIGN P3 | bug | 极高 | 小 | **v1.4.0** |
+| BUG-1 | **编辑非激活路由器 → 保存写到了激活路由器**（多路由器用户改错配置，下次连不上才发现） | DESIGN P3 | bug | 极高 | 小 | 已修（待验证） |
 | BUG-2 | `group.now` 不在 `all` 里时用 `all.first()` 冒充当前节点，还画 ✓ | CODE_REVIEW P2-1 | bug | 中 | 小 | **v1.4.0** |
-| BUG-3 | 两套「主策略组」算法不一致（通知/守卫用成员最多，小组件用收藏最多） | CODE_REVIEW P2-2 | bug | 中 | 小 | **v1.4.0** |
+| BUG-3 | 两套「主策略组」算法不一致（通知/守卫用成员最多，小组件用收藏最多） | CODE_REVIEW P2-2 | bug | 中 | 小 | 已修（待验证） |
 | BUG-4 | `groupsCached` 30 秒缓存不按路由器区分，换路由器后白抬 failureCount | CODE_REVIEW P2-3 | bug | 低 | 极小 | **v1.4.0** |
 | BUG-5 | `versionCode = 1` 恒不变（装 v1.3.0 的包，设备报 1.0）→ 侧载升级会失败 | PLAN E2 / POSTMORTEM 问题3 | bug | 高 | 极小 | **v1.4.0** |
 | BUG-6 | 顶栏绿点只表示「配过地址」，路由器关机也是绿的 | DESIGN C.1-1 | bug/体验 | 中 | 小 | **v1.4.0** |
@@ -108,8 +130,8 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 | # | 项 | 来源 | 类型 | 价值 | 成本 | 建议版本 |
 |---|---|---|---|---|---|---|
 | STB-1 | `startForeground()` 被 `currentNode()` 网络请求阻塞（最坏 23s），且失败被 `runCatching` 静默吞 → 真机崩过 `ForegroundServiceDidNotStartInTimeException` | CODE_REVIEW P1-3 / POSTMORTEM | 稳定性 | 极高 | 小 | **v1.4.0** |
-| STB-2 | `actionJob` 被「首次启动」和「切换/测速」共用，启动后 20 秒内点通知按钮 → 守卫/流量订阅静默不启动 | CODE_REVIEW P1-2 | 稳定性 | 高 | 小 | **v1.4.0** |
-| STB-3 | 守卫自动切换成功后不刷小组件 → 最长 30 分钟显示旧节点并高亮错位置 | CODE_REVIEW P1-1 | 稳定性 | 中 | 极小 | **v1.4.0** |
+| STB-2 | `actionJob` 被「首次启动」和「切换/测速」共用，启动后 20 秒内点通知按钮 → 守卫/流量订阅静默不启动 | CODE_REVIEW P1-2 | 稳定性 | 高 | 小 | 已修（待验证） |
+| STB-3 | 守卫自动切换成功后不刷小组件 → 最长 30 分钟显示旧节点并高亮错位置 | CODE_REVIEW P1-1 | 稳定性 | 中 | 极小 | 已修（待验证） |
 | STB-4 | `dataSync` 6 小时上限到点后服务停，用户看到的是「自愈莫名失效」，无任何提示 | RESEARCH §3 / CODE_REVIEW P0-1 | 稳定性/体验 | 中 | 极小 | **v1.4.0** |
 | STB-5 | `stop()` 与在飞 `tick()` 竞态，`catch (Throwable)` 把 `CancellationException` 当失败 | CODE_REVIEW P2-7 | 稳定性 | 低 | 小 | **v1.4.0** |
 | STB-6 | 每次探测新建 `OkHttpClient` 再 `shutdown()`，线程池/连接池反复创建销毁 | CODE_REVIEW P2-8 | 重构/性能 | 低 | 小 | v1.5.0 |
@@ -205,9 +227,32 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 
 ### 1.3 统计
 
-- 待办 **62 项**：v1.4.0 **34 项**、v1.5.0 **15 项**、backlog **6 项**、已修 **10 项**（另列）。
-- v1.4.0 里：安全 4、bug 6、稳定性 5、重构/测试 5、新功能 8、体验 8、文档 4、工程 5（有交叉计数）。
-- 文案总量：前端 **376 处 / 去重 341**，原生 **83 处 / 去重 73**，小组件 **19 条**。
+待办表共 **84 行** = 78 条待办 + 6 条已修记录（BUG-8 + §1.1.1 的 5 项）。
+
+| 建议版本 | 条数 | 占比 |
+|---|---|---|
+| v1.4.0 | **48** | 62% |
+| v1.5.0 | 24 | 31% |
+| backlog | 6 | 8% |
+| 已修（待验证） | 6 | — |
+
+v1.4.0 的 48 条按类别：安全 4、bug 5、稳定性 4、重构/测试 5、新功能 8、创意 2、体验 9、文档 4、工程 7。
+
+**成本分布**（这就是为什么必须裁剪）：
+
+| 成本 | 条数 | 按条累加 | 说明 |
+|---|---|---|---|
+| 极小（<2h） | 25 | 6.25 人日 | 单条便宜，但 25 条加起来是最大的一块 |
+| 小（≈0.5 人日） | 16 | 8.0 人日 | |
+| 中（≈1 人日） | 6 | 6.0 人日 | SEC-1 / REF-1 / FEAT-1 / FEAT-3 / FEAT-5 / FEAT-6 |
+| 大（≥2 人日） | 1 | 2.0 人日 | FEAT-2 前端全量翻译 |
+| **合计** | **48** | **≈22.3 人日** | 悲观口径 |
+
+> **两个口径别混**：22.3 是「每条都算独立上下文切换」的悲观累加；
+> 批量做（同一批小项由一个 agent 连续处理）约 **9.5 人日**，见 §2.1.1。
+> 无论哪个口径，结论一样：**v1.4.0 是 9~10 人日级别的活，一天干不完，必须裁剪**。
+
+文案总量：前端 **376 处 / 去重 341**，原生 **83 处 / 去重 73**，小组件 **19 条**。
 
 ---
 
@@ -217,21 +262,56 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 
 1. **bug 和安全优先于新功能**：SEC-1/2/3、BUG-1、STB-1/2 这六项任何一项没修完，都不发版。
 2. **用户点名的四项必须进**：i18n、设置页树级、多主题、按钮风格。这四项是这一版的「面子」。
-3. **不加新入口**：v1.4.0 不新增页面、不新增 tab、不新增桥接命令（除 i18n 需要的一个 `getLocale` 之外）。
+3. **不加新入口**：v1.4.0 不新增页面、不新增 tab、不新增桥接命令
+   （语言/主题/按钮风格全部走 `localStorage` + `data-*` 属性，不需要原生参与）。
    DESIGN 的 B.1/B.2/B.3 全部推到 v1.5.0。
 4. **减法算交付**：砍历史 tab、砍后端下拉、砍重复 toast、砍列表内合计，四条都是「用户眼前变干净」。
 5. **每条都要能机判或能截图**：不接受「加强测试」「优化体验」这种判据。
 
-### 2.2 交付清单（9 组 27 项，每条带验收标准）
+### 2.1.1 工作量与容量（为什么必须裁剪）
 
-#### D1 · 前台服务不再崩、不再半残（STB-1 / STB-2 / STB-3 / STB-4）
+按「一人日 = 一个 agent 干满一天」估算，v1.4.0 剩余的 48 条：
+
+| 批次 | 内容 | 人日 | 能否并行 |
+|---|---|---|---|
+| 翻译 | FEAT-2 前端 376 处 + FEAT-3 原生 83 处 | 1.25 | 能，4 个文件 + res 目录，5 个 agent 并行 |
+| 设置页 | FEAT-5 树级 + UX-16 + FEAT-4（BUG-1 已落地） | 0.85 | **不能**，单文件单写者 |
+| 视觉 | FEAT-6 主题 + FEAT-7 按钮 + UX-17 | 1.25 | 能，`style.css` 单写者 |
+| 桥接 | SEC-1 漏斗 + REF-1 契约测试 | 1.0 | 串行（先漏斗后测试） |
+| 稳定性 | STB-1/4/5 + REF-4（STB-2/3 已落地） | 0.70 | 能，与上面全不冲突 |
+| 小组件 | BUG-2/4（SEC-3/BUG-3 已落地） | 0.35 | 能，单文件单写者 |
+| 工程 | ENG-1/2/3/4/7/8 | 1.5 | 能，`tools/` 单写者 |
+| 清理文档 | UX-1/2/3/5/12/14/15 + DOC-1/2/3/4 | 0.90 | 能，md + 2 处 js |
+| 杂项 | SEC-2/4/6、BUG-5/6、FEAT-13、CRE-1/2、REF-7/8、STB-8、ENG-10 | 1.15 | 能，零散 |
+| 验证已落地 5 项 | §1.1.1 的 BUG-1/3、STB-2/3、SEC-3 | 0.50 | 主代理，真机 |
+| **合计** | | **≈9.45** | |
+
+一天的实际容量：**8 个 agent × 8 小时 ≈ 8 人日**，且受文件所有权约束（§3.1），
+真正能并行的只有 5~6 条线。**所以 v1.4.0 必须按 §5.3 砍掉约 1.5 人日**，否则就是「计划很美，晚上十点还在改」。
+
+**关键路径**（决定最早几点能发版）：
+
+```
+i18n 基础设施（已落地）→ 前端翻译 1.5h → 设置页树级 3h → 集成 2h → 真机验证 2h ≈ 8.5h
+```
+
+这条链上没有任何可以并行的余地，**设置页是单点**。如果设置页 15:00 还没改完，按 §5.3 降级。
+
+### 2.2 交付清单（9 组 38 项，每条带验收标准）
+
+#### D1 · 前台服务不再崩、不再半残（STB-1 / STB-4 + 验证 STB-2/3）
 
 **改哪里**：`notify/NodeMonitorService.kt`（唯一所有者，见 §3.1）。
 
-1. `onStartCommand` 进来到第一条语句就 `startForeground()` 一个「连接中…」通知，把 `AppConfigStore.load()` / `currentNode()` 挪到它之后。
-2. 初始化协程从 `actionJob` 拆出来用独立 `initJob`；`ACTION_SWITCH` / `ACTION_SPEEDTEST` 只取消自己那份。
-3. `onFailoverSwitched()` / `onFailoverGiveUp()` 各加一行 `WidgetRefresher.refreshAll(this)`。
-4. `onTimeout()` 里除了 `stopSelf()`，写一条一次性通知「后台服务已达系统时限，自动停止」；`getFailoverStatus` 回包加 `stoppedBySystem: Boolean`。
+> **进度**：STB-2（`initJob` 拆分）和 STB-3（`WidgetRefresher.refreshAll`）**已由并行 agent 落地**，
+> 本组只剩 STB-1 和 STB-4 要写，另外 3 条验收要补做。
+
+1. **STB-1（唯一还没动的，也是真机崩过的那条）**：`onStartCommand` 进来到第一条语句就
+   `startForeground()` 一个「连接中…」通知，把 `AppConfigStore.load()` / `currentNode()` 挪到它之后。
+   现在 `currentNode()` 在 `pushNotification()` 之前（`NodeMonitorService.kt:154-155`），
+   面板不可达时最坏 23 秒才前台化，越过 10 秒 ANR 线。
+2. **STB-4**：`onTimeout()` 里除了 `stopSelf()`，写一条一次性通知「后台服务已达系统时限，自动停止」；
+   `getFailoverStatus` 回包加 `stoppedBySystem: Boolean`。
 
 **验收**：
 - [ ] 真机 `adb logcat` 抓不到 `ForegroundServiceDidNotStartInTimeException` / `RemoteServiceException`（冷启动 3 次，其中 1 次把 host 改成不可达地址）
@@ -255,29 +335,36 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 - [ ] `bash tools/bridge-contract-test.sh` 输出 27 行，每行含「请求 id == 回包 id」且 `ok` 字段存在
 - [ ] 人为让某命令不回调：30 秒后前端 reject 并打印 `桥接超时: <cmd>`，按钮不再无限转圈
 
-#### D3 · 小组件鉴权（SEC-3）
+#### D3 · 小组件鉴权（SEC-3，**方案已定，只剩验证**）
 
-**改哪里**：`AndroidManifest.xml`、`widget/NodeWidgetProvider.kt`、新增 `widget/WidgetActionService.kt`。
+**改哪里**：`widget/NodeWidgetProvider.kt`（已改）、`AndroidManifest.xml`（不动）。
 
-把点击动作从 `sendBroadcast` 改成 `PendingIntent.getService` 到一个 `exported="false"` 的 Service；
-接收者只保留系统 `APPWIDGET_UPDATE`。**不要**加 `android:permission`（会连系统广播一起挡掉）。
+> **方案变更**：原计划用 `PendingIntent.getService` 到 `exported="false"` 的 Service，
+> 但 `onReceive` 拿到的是 `Intent` 不是 `PendingIntent`，`getCreatorPackage()` 拿不到创建者身份。
+> 并行 agent 改成了**应用层 token**：128 位随机值存 `MODE_PRIVATE` SharedPreferences，
+> 小组件发广播时带 `EXTRA_TOKEN`，接收侧 `isTrustedAction()` 比对，对不上就当没收到。
+> 这个方案成立的前提是「token 不泄露」，所以验收里加了两条日志审计。
 
 **验收**：
 - [ ] `adb shell am broadcast -a com.flykhan.openclash.widget.ACTION_PICK -n com.flykhan.openclash/.widget.NodeWidgetProvider --es node <某节点>` → 节点**不变**，logcat 无切换记录
-- [ ] 桌面小组件点节点 chip → 仍然能切（`PendingIntent` 以创建者身份发送，不受 `exported` 限制）
+- [ ] 桌面小组件点节点 chip → 仍然能切（带 token 的广播走通）
 - [ ] 小组件点 ↻ → 仍然能刷新
-- [ ] `aapt2 dump xmltree` 确认 receiver 上没有任何 `permission` 属性
+- [ ] `grep -rn "action_token\|EXTRA_TOKEN" app/src/main/assets/web/ app/src/main/java/` 确认 token **不进** `debug.log`、不进通知、不进任何桥接回包
+- [ ] 卸载重装后 token 重新生成，旧 token 失效（`KEY_ACTION_TOKEN` 不存在时生成新的）
+- [ ] `aapt2 dump xmltree` 确认 receiver 上**没有** `permission` 属性（加了会连 `APPWIDGET_UPDATE` 一起挡掉）
 
-#### D4 · 正确性与诚实（BUG-1/2/3/4/5/6）
+#### D4 · 正确性与诚实（BUG-2/4/5/6 + 验证 BUG-1/3）
 
-**改哪里**：`page-settings.js`（BUG-1，主代理）、`NodeWidgetProvider.kt` + `NodeNotification.kt`（BUG-2/3/4）、`app/build.gradle.kts`（BUG-5）、`app.js`（BUG-6，主代理）。
+**改哪里**：`NodeWidgetProvider.kt`（BUG-2/4）、`app/build.gradle.kts`（BUG-5）、`app.js`（BUG-6，主代理）。
 
-1. **BUG-1**：编辑路由器时把目标 `id` 记在 `ui.editingId`，保存时写这个 id，不再取 `activeRouter()`；保存成功 toast 明确写「已保存到「公司」」。
-2. **BUG-2**：`now` 不在 `all` 里时显示「未知」占位，不画 ✓，不写缓存。
-3. **BUG-3**：`pickPrimaryGroup` / `pickGroup` 抽成一个公共函数，两处共用。
-4. **BUG-4**：缓存 key 加 `host:port`，或 `profileId` 变化时一并 `invalidateCache()`。
-5. **BUG-5**：`versionCode` / `versionName` 从 `git describe --tags` 或环境变量读。
-6. **BUG-6**：顶栏状态点改成一次 `/version` 探测结果（3 秒超时），失败显示灰点 + 「连不上」。
+> **进度**：BUG-1（`editingId`）和 BUG-3（`GroupPicker`）**已由并行 agent 落地**，本组只剩 4 项要写。
+
+1. **BUG-2**：`now` 不在 `all` 里时显示「未知」占位，不画 ✓，不写缓存。
+   现在还是 `?: group.all.firstOrNull().orEmpty()`（`NodeWidgetProvider.kt:193-194`）。
+2. **BUG-4**：`groupsCached` 的缓存 key 加 `host:port`，或 `profileId` 变化时一并 `invalidateCache()`。
+   现在缓存是全局 `AtomicReference`，key 里只有时间戳（`NodeNotification.kt:92-104`）。
+3. **BUG-5**：`versionCode` / `versionName` 从 `git describe --tags` 或环境变量读（现在还是 `1` / `"1.3.0"`）。
+4. **BUG-6**：顶栏状态点改成一次 `/version` 探测结果（3 秒超时），失败显示灰点 + 「连不上」。
 
 **验收**：
 - [ ] 真机：两台路由器 A（激活）/ B（非激活），编辑 B 的 host 保存 → `listProfiles` 里 **A 的 host/secret 完全不变**，B 的变了
@@ -300,7 +387,7 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
   成本 ≥1 天，收益是「通知栏语言跟 App 内一致」——v1.4.0 不值得。**这是取舍，不是遗漏。**
 
 **验收**：
-- [ ] `node tools/i18n-check.js` 输出 `missing(en) = 0`、`missing(zh-CN) = 0`，key 总数 ≥ 400
+- [ ] `node tools/i18n-check.js` 输出 `missing(en) = 0`、`missing(zh-CN) = 0`，`i18n.js` key 总数 ≥ 340（前端去重 341）
 - [ ] 前端 7 个 js 文件里，除 `i18n.js` 的语言包外，**没有**含中文的字符串字面量（脚本白名单机制，见 ENG-7）
 - [ ] 切到 English：底部 4 个 tab、5 个页面、设置页全部卡片、所有 toast、所有错误提示都是英文
 - [ ] 切回中文：全部恢复；`localStorage.oc_lang` 持久化，冷启动后保持
@@ -312,24 +399,39 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 
 **改哪里**：`page-settings.js`（主代理独占，561 行）。
 
-**结构**（移动端只做 2 层，3 层以上在窄屏上体验更差）：
+> **`docs/SETTINGS_UX.md` 已落地（568 行）**，本文按它的**方案 A（折叠分组树）**执行，
+> 不另起一套。它比我的初稿多考虑了三件事：默认展开条件、折叠状态持久化、`grid-template-rows` 动画。
+
+**结构**（6 个一级分组，原地折叠，不做子页面跳转）：
 
 ```
 设置
-├── 连接        路由器列表 / 添加 / 编辑（内联）/ 切换 / 删除 / 测试连接
-├── 节点        故障自愈 / 常驻通知 / 收藏说明
-├── 订阅        SSH 凭据 / 订阅更新 / 自动 reload（v1.5 预留位）
-├── 外观        语言 / 主题 / 按钮风格 / 触觉反馈（v1.5 预留位）
-├── 数据        配置导入导出 / 清除全部配置 / 历史下线说明
-└── 关于        版本号 / 诊断快照（CRE-1）/ 重新查看引导 / 后端类型（仅 mihomo，只读展示）
+├── 当前连接      后端类型 + 名称/API/端口/Secret + 保存 + 测试连接
+├── 路由器        列表 / 切换 / 编辑（内联）/ 删除 / 添加
+├── 自动化        节点故障自愈 + 常驻通知（代码里已写明前者依赖后者）
+├── SSH 订阅管理  SSH 用户名/端口/密码
+├── 备份与迁移    配置导入 / 导出
+└── App 设置      语言 / 主题 / 按钮风格 / 帮助（重新引导）/ 清除全部配置 / 版本号 / 诊断快照（CRE-1）
 ```
 
+**默认展开条件**（SETTINGS_UX §3.1，照抄）：
+
+| 分组 | 默认展开 | 理由 |
+|---|---|---|
+| 当前连接 | `!(cfg.host && cfg.secret)` | 没配完必须看见，否则新用户卡住 |
+| SSH 订阅管理 | `!cfg.sshPassword` | 同上，且文案本来就标「可以不开」 |
+| 路由器 | 路由器数量 > 1 | 只有一台时是纯展示，折叠不损失信息 |
+| 自动化 / 备份与迁移 / App 设置 | 一律折叠 | 低频，折叠后仍有摘要可判断状态 |
+
+**动画**：用 `grid-template-rows: 0fr → 1fr`（SETTINGS_UX §3.3 推荐），不用 `max-height`。
+
 **验收**：
-- [ ] 首屏可见 6 个一级分组入口，不用再滚 4 屏找「SSH 密码」
-- [ ] 现有 **27 个 `data-act`** 全部仍可点通（逐个回归，清单见附录 B）
-- [ ] 编辑路由器：点「编辑」后表单在**该卡片内**展开（不再是一屏半之外），保存写对 id（与 D4 BUG-1 同一验收）
+- [ ] 首屏可见 6 个一级分组标题，不用再滚 4 屏找「SSH 密码」
+- [ ] 现有 **14 个 `data-act`** + 1 个 checkbox（`#f-failover`）全部仍可点通（逐个回归，清单见附录 B）
+- [ ] 编辑路由器：点「编辑」后表单在**该卡片内**展开（不再是一屏半之外），保存写对 id（BUG-1 已落地，此项是复验）
 - [ ] 每个分组标题走 `t()`，切换语言后分组名跟着变
 - [ ] 分组展开状态在 `reload()` 后保持（切节点后回来不会全部折叠）
+- [ ] 折叠动画用 `grid-template-rows`，展开/折叠 200ms 内完成，长内容（hint 换行）不被裁切
 - [ ] 设置页在 360dp 宽屏幕上无横向滚动
 
 #### D7 · 主题 + 按钮风格（FEAT-6 / FEAT-7 / UX-17 / CRE-2）
@@ -381,7 +483,7 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 |---|---|---|
 | 可机判（grep / 脚本 / adb 回读） | 18 | `grep -c 'put("ok"'` == `grep -c 'reply('`；`i18n-check.js` missing=0；`dumpsys versionName` |
 | 需截图 | 9 | 4 主题 × 5 页；英文布局；小组件切换前后 |
-| 需人点（真机交互） | 11 | 27 个 `data-act` 回归；编辑路由器写对 id；通知按钮打断初始化 |
+| 需人点（真机交互） | 11 | 14 个 `data-act` 回归；编辑路由器写对 id；通知按钮打断初始化 |
 
 ---
 
@@ -395,8 +497,8 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 | `notify/FailoverGuard.kt` | 子代理 A（与 D1 串行，不并行） | STB-5 / REF-4 |
 | `MainActivity.kt` | 子代理 B | D2 漏斗、BUG-5 |
 | `tools/build-check.sh`、`tools/*.js`、`tools/*.sh` | 子代理 B | D9 |
-| `AndroidManifest.xml`、`widget/NodeWidgetProvider.kt`、`widget/WidgetActionService.kt` | 子代理 C | D3、BUG-2/3/4 |
-| `notify/NodeNotification.kt` | 子代理 C（与 BUG-3 同批） | BUG-3 |
+| `widget/NodeWidgetProvider.kt`、`core/GroupPicker.kt` | **已被 `coder-fix` 占用**（工作区已改） | D3 已落地；只剩 BUG-2/4 要补 |
+| `notify/NodeNotification.kt`、`tile/SwitchNodeTileService.kt` | **已被 `coder-fix` 占用**（工作区已改） | BUG-3 已落地 |
 | `app.js` | **主代理独占** | SEC-2 前端、BUG-6、UX-1 nav、主题初始化、i18n 集成 |
 | `page-settings.js` | **主代理独占** | D6、BUG-1、FEAT-4、UX-2/16 |
 | `page-proxy.js` / `page-net.js` / `page-sub.js` / `onboarding.js` | 子代理 D1/D2/D3/D4（一人一文件） | FEAT-2 翻译 |
@@ -407,9 +509,12 @@ Step 4  集成验证：全量审计脚本 + 真机矩阵 + 构建 + release note
 
 **已知冲突点**：
 - `app.js` 是最大热点（i18n 在飞 + SEC-2 + BUG-6 + UX-1 + 主题初始化）。**必须等 i18n-builder 落地后，由主代理一次性改完**，不允许并行写。
-- `page-settings.js` 同时要放语言卡片、主题/按钮选择器、树级分组、BUG-1 修复 → 主代理一次做完，不拆给子代理。
-- `NodeWidgetProvider.kt` 被 D3（鉴权）和 BUG-2/3/4（口径）同时改 → 同一个子代理 C 串行做。
-- `NodeMonitorService.kt` 被 D1 和 STB-5 同时改 → 子代理 A 串行做。
+- `page-settings.js` 同时要放语言卡片、主题/按钮选择器、树级分组 → 主代理一次做完，不拆给子代理。
+  **注意：`coder-fix` 已经在这个文件里加了 `editingId` 和语言卡片**，主代理要基于它改，不要回退。
+- `NodeWidgetProvider.kt` / `NodeNotification.kt` / `SwitchNodeTileService.kt` / `FailoverGuard.kt` /
+  `NodeMonitorService.kt` **都已被 `coder-fix` 改过且未提交**。新任务必须基于工作区当前状态，
+  **先 `git diff` 看清它改了什么，再动手**；否则会把它的修复覆盖掉。
+- `NodeMonitorService.kt` 被 D1（STB-1/4）和 STB-5 同时改 → 子代理 A 串行做。
 
 ### 3.2 依赖图
 
@@ -427,9 +532,10 @@ D2 回包漏斗
    └──> REF-1 契约测试（先有漏斗，测试才有稳定断言对象）
         └──> 回归验证（27 命令）
 
-D1 服务启动修复
-   └──> STB-3 小组件刷新（同一文件，串行）
-        └──> D4 BUG-2/3/4（小组件口径，另一个文件，可并行）
+D1 STB-1（startForeground 前置）
+   └──> D4 BUG-2/4（小组件口径，另一个文件，可并行）
+
+（STB-2/3、BUG-1/3、SEC-3 已由并行 agent 落地，只剩验证，不在关键路径上）
 
 BUG-5 版本号
    └──> ENG-3 APK 文件名（依赖 versionName 可推导）
@@ -439,7 +545,7 @@ BUG-5 版本号
 **必须串行**：
 1. i18n 基础设施 → 前端翻译 → 设置页树级 → i18n 检查（这条是**关键路径**，约 4 小时）
 2. 回包漏斗 → 契约测试（先重构再测，否则测试断言的是旧行为）
-3. 服务启动修复 → 小组件刷新（同文件）
+3. 服务启动修复 → 小组件口径（同文件，串行）
 4. 版本号 → APK 文件名 → 构建 → release notes
 
 **可以并行**：前端 4 页翻译（4 个文件）、主题/按钮（style.css）、小组件鉴权与口径（另一个 kt 文件）、
@@ -450,12 +556,12 @@ BUG-5 版本号
 | 步 | 任务 | 谁 | 预计 | 产出 |
 |---|---|---|---|---|
 | **0** | 冻结约定（i18n key 规范 / `data-theme` / `data-btn`）+ 提交在飞改动 + 定历史去留 | **主代理** | 30min | 一份 `docs/CONVENTIONS.md`（或直接写进本文件附录）+ 2~3 个 commit |
-| **1A** | D1 服务启动四件 + STB-5 | 子代理 | 1.5h | Kotlin 改动 + 真机日志 |
+| **1A** | D1 的 STB-1（`startForeground` 前置）+ STB-4（超时提示）+ STB-5 | 子代理 | 1.5h | Kotlin 改动 + 真机日志 |
 | **1B** | D2 漏斗 + SEC-2 前端 + BUG-5 + D9 工具链 | 子代理 | 2h | `reply()` 漏斗 + `bridge-contract-test.sh` + `build-check.sh` 升级 |
-| **1C** | D3 小组件鉴权 + BUG-2/3/4 | 子代理 | 1.5h | `WidgetActionService.kt` + 口径统一 |
+| **1C** | BUG-2/4（小组件 `now` 兜底 + 缓存 key）；D3 只做验证 | 子代理 | 1h | `NodeWidgetProvider.kt` 两处小改 + 鉴权验证报告 |
 | **1D** | FEAT-2 前端翻译（page-proxy / page-net / page-sub / onboarding 各一人） | 4 子代理 | 2h | 4 个文件全量 `t()` |
 | **1E** | D7 主题 + 按钮风格 + UX-17 | 子代理（视觉） | 2h | `style.css` + 20 张截图 |
-| **2** | `app.js` 集成（SEC-2 / BUG-6 / UX-1 / 主题初始化 / i18n 收尾）+ D6 设置页树级 + BUG-1 + FEAT-4 + CRE-1/2 | **主代理** | 3h | `app.js`、`page-settings.js` |
+| **2** | `app.js` 集成（SEC-2 / BUG-6 / UX-1 / 主题初始化 / i18n 收尾）+ D6 设置页树级 + BUG-1 + FEAT-4（CRE-1/2 时间够再做） | **主代理** | 3h | `app.js`、`page-settings.js` |
 | **3A** | FEAT-3 原生文案 `values-en` | 子代理 | 1h | `res/values-en/` |
 | **3B** | REF-1 契约测试补全 + REF-2 ConfigCipher 单测 | 子代理 | 1h | `app/src/test/` |
 | **3C** | D8 清理与文档（砍 tab / 减法 / 勘误 / release notes 初稿） | 子代理 | 1h | md + 2 处 js |
@@ -482,7 +588,7 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 
 | # | 风险 | 可能性 | 影响 | 缓解 |
 |---|---|---|---|---|
-| R1 | **设置页重构把配置保存改坏**（主路径，用户会丢配置） | 高 | 极高 | 27 个 `data-act` 逐个回归清单（附录 B）；保存前后 `listProfiles` 比对；BUG-1 的验收本身就是「改 B 不动 A」 |
+| R1 | **设置页重构把配置保存改坏**（主路径，用户会丢配置） | 高 | 极高 | 14 个 `data-act` + 1 个 checkbox 逐个回归清单（附录 B）；保存前后 `listProfiles` 比对；BUG-1 的验收本身就是「改 B 不动 A」 |
 | R2 | **i18n 英文变长导致布局溢出**（按钮换行、卡片撑破、toast 截断） | 高 | 中 | 英文 5 页截图逐页看；`.btn` 加 `min-width:0` + `white-space:nowrap` 或允许换行；设置页 360dp 无横向滚动 |
 | R3 | **浅色主题下仍有硬编码深色**（`header`、`nav`、`.toast`、节点卡片 ✓） | 高 | 中 | `grep -n "#0a0a0f\|#15151d\|rgba(10,10,15"` 全量审计；ENG-8 计算样式断言；20 张截图 |
 | R4 | **并行 agent 抢 gradle / `clean` 互踩**（已经发生过，产物被删） | 高 | 中 | ENG-4 `flock` + 默认不 `clean`；构建只由主代理在 Step 4 做一次 |
@@ -506,6 +612,9 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 5. **mihomo 对 `%20` 编码的真实响应**：没有起 mock server 验证（CODE_REVIEW 自己标的）。
 6. **主题在 Android 12 以下（无 DynamicColors）的表现**：minSdk 26，手上只有 Android 15 设备。
 7. **英文翻译的准确性**：机翻 + 人工过一遍，没有母语审校。release notes 里标「英文为初版，欢迎 PR」。
+8. **并行 agent 已落地的 5 项（§1.1.1）没有真机验证**：它们只过了代码审查，
+   `coder-fix` 的改动还在工作区、没提交。**发版前必须逐条跑 §4.3 的 V3/V4/V5/V6**，
+   否则就是「声称完成但实际有问题」的第七次重演。
 
 ### 4.3 真机验证清单（HONOR ANN-AN00 / Android 15 / SDK 35，设备已在线）
 
@@ -521,10 +630,10 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 | V6 | 小组件鉴权 | `adb shell am broadcast` 发 `ACTION_PICK` | 节点不变；小组件点击仍能切 |
 | V7 | 桥接 27 命令 | `bash tools/bridge-contract-test.sh` | 27 行全绿，id 全一致 |
 | V8 | SSH 失败提示 | 改错 SSH 密码 → 点订阅更新 | 提示「密码错/连接被拒」，不是「SSH 超时」 |
-| V9 | 语言切换 | 设置 → 外观 → English | 5 页 + 通知 + 小组件全英文；冷启动保持 |
+| V9 | 语言切换 | 设置 → 外观 → English | 5 页全英文；冷启动保持（若 FEAT-3 被砍，通知/小组件仍为中文，属预期） |
 | V10 | 主题 4 套 | 逐套切，每套截 5 页 | 无白屏/不可读；`--bg` 与计算样式一致 |
 | V11 | 按钮 4 种 | 逐种切 | 即时生效；刷新后保持；主次层级仍在 |
-| V12 | 设置页 27 个 action | 逐个点 | 全部有响应，无「点了没反应」 |
+| V12 | 设置页 14 个 action + failover 开关 | 逐个点 | 全部有响应，无「点了没反应」 |
 | V13 | 版本号 | `dumpsys package` | `versionName=1.4.0`，`versionCode≥4` |
 | V14 | 回归：切节点/切路由器/收藏/订阅 SSH 读写/导入导出 | 手动 | 与 v1.3.0 行为一致 |
 
@@ -539,8 +648,8 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 | 时间 | 阶段 | 产出 | 门禁 |
 |---|---|---|---|
 | 09:00–09:30 | **P0 冻结** | 约定文档 + 在飞改动提交 + 历史去留定案 | `git status` 干净；`docs/CONVENTIONS.md` 存在 |
-| 09:30–11:30 | **P1 并行开发** | 1A/1B/1C/1D/1E 五个分支的改动 | 各自自测通过（Kotlin 编译过、翻译 missing=0、CSS 截图无白屏） |
-| 11:30–12:30 | **P2 主代理集成** | `app.js` + `page-settings.js` 改完 | 27 个 action 能点；语言/主题切换生效 |
+| 09:30–11:30 | **P1 并行开发** | 1A/1B/1C/1D/1E 五个分支的改动 | 各自自测通过（Kotlin 编译过、翻译 missing=0、CSS 截图无白屏）；**动手前先 `git diff` 确认没覆盖 `coder-fix` 的改动** |
+| 11:30–12:30 | **P2 主代理集成** | `app.js` + `page-settings.js` 改完 | 14 个 action + failover 开关能点；语言/主题切换生效 |
 | 12:30–13:30 | **P3 收尾并行** | 原生 strings / 契约测试 / 文档 | `i18n-check` missing=0；契约测试 27 行绿 |
 | 13:30–15:30 | **P4 集成验证** | 真机矩阵 V1–V14 + 修 bug | V1–V14 全过（允许 2 项带已知问题发版，需记录） |
 | 15:30–16:30 | **P5 发布** | APK + release notes + tag + 截图 | `build-check.sh` 三判据全绿；`dumpsys` 版本号对 |
@@ -555,19 +664,31 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 - **P4**：`docs/releases/v1.4.0.md` 的「验证记录」一节（贴命令输出，不写形容词）。
 - **P5**：`OpenClashPanel-1.4.0.apk` + git tag `v1.4.0` + 4~6 张新截图。
 
-### 5.3 裁剪线（时间不够时的降级顺序，从后往前砍）
+### 5.3 裁剪线（按顺序砍，砍到 7.9 人日为止）
 
-1. **先砍 CRE-1 / CRE-2**（诊断快照、主题按时段）→ 降到 v1.4.1。这两个是「锦上添花」。
-2. **再砍 FEAT-3 原生文案**（通知/小组件保持中文）→ 降到 v1.4.1。
-   **代价要写进 release notes**：「App 内已支持中英文，通知栏与小组件暂随系统语言」。
-3. **再砍 REF-2 ConfigCipher 单测**（保留契约测试）→ 降到 v1.5.0。
-4. **再砍 D7 的浅色主题**（保留深色 / AMOLED / 跟随系统→跟随系统降级为「跟系统深/浅但只有深色两套」）→ 降到 v1.4.1。
-   **注意：这一刀会动到用户点名需求，必须主代理拍板，且要在 release notes 里明说。**
-5. **绝不砍**：D1 稳定性四件、D2 桥接漏斗、D3 小组件鉴权、BUG-1、BUG-5、UX-1 砍历史 tab、
-   FEAT-2 前端翻译、FEAT-5 设置页树级、ENG-1/2 构建判据。
+目标：从 9.45 人日砍到 **≤8 人日**（一天 8 并行的容量）。每刀标了能省多少人日。
 
-**如果 P4 结束时 V1–V14 还有 3 项以上不过** → 不发 v1.4.0，改发 v1.4.0-rc1 给自己用，问题修完再正式发。
-宁可晚一天，也不要把「声称完成但实际有问题」的清单再加几条。
+| 刀 | 砍什么 | 省 | 累计 | 去向 |
+|---|---|---|---|---|
+| 1 | CRE-1 诊断快照 + CRE-2 主题按时段 | 0.35 | 0.35 | v1.4.1 |
+| 2 | FEAT-3 原生文案（通知/小组件保持中文） | 0.50 | 0.85 | v1.4.1 |
+| 3 | REF-2 ConfigCipher 单测 | 0.25 | 1.10 | v1.5.0 |
+| 4 | BUG-6 顶栏状态点 + STB-5 守卫竞态 | 0.50 | 1.60 | v1.5.0 |
+| 5 | BUG-2/4 小组件节点口径剩余两件 | 0.35 | 1.95 | v1.5.0 |
+| 6 | D7 的浅色主题（只留深色 / AMOLED 两套） | 0.25 | 2.20 | v1.4.1 |
+
+**砍到 4 刀就够**（1.60 人日 → 7.85 人日）。第 5、6 刀是保险，不到万不得已不动。
+
+**每一刀的代价必须写进 release notes**，特别是第 2 刀：
+「App 内已支持中英文；通知栏与小组件暂随系统语言，不跟随 App 内切换」。
+第 5 刀要写：「小组件在 `now` 非法 / 换路由器后 30 秒内可能显示不准确，v1.5.0 修」。
+
+**绝不砍**（这 9 项是 v1.4.0 存在的理由）：
+D1 稳定性四件、D2 桥接漏斗 + 超时、D3 小组件鉴权、BUG-1 路由器编辑覆盖、BUG-5 版本号、
+UX-1 砍历史 tab、FEAT-2 前端翻译、FEAT-5 设置页树级、ENG-1/2 构建判据。
+
+**如果 P4 结束时 V1–V14 还有 3 项以上不过** → 不发 v1.4.0，改发 `v1.4.0-rc1` 给自己用，
+问题修完再正式发。宁可晚一天，也不要把「声称完成但实际有问题」的清单再加几条。
 
 ---
 
@@ -644,9 +765,9 @@ Step 1A/1B/1C 与 1D/1E 并行，不占关键路径。
 | 翻译 | `i18n-check.js` 的 missing 计数 + 英文页面截图 |
 | Kotlin 服务 | 真机 `debug.log` / `logcat` 片段 + 通知栏截图 |
 
-## 附录 B：回归清单（27 个 `data-act`，D6 验收用）
+## 附录 B：回归清单（14 个 `data-act` + 1 个 checkbox，D6 验收用）
 
-从 `page-settings.js` 提取，逐个点，每个都要有响应：
+从 `page-settings.js` 提取（`grep -o 'data-act="[a-z-]*"' | sort -u`），逐个点，每个都要有响应：
 
 ```
 save / test / clear / add-router / edit-router / switch-router / del-router
