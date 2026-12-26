@@ -14,6 +14,9 @@
 (function () {
   'use strict';
 
+  /** 取翻译：OCApp 里的 t() 带兜底（语言包没加载时退回 key 本身） */
+  const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+
   /* ============================================================
    * 模块级状态
    * ============================================================ */
@@ -28,11 +31,12 @@
 
   /* 日志页状态 */
   const LOG_MAX = 500;
+  // 只存 key，label 在渲染时取词 —— 本文件可能早于语言包加载
   const LOG_LEVELS = [
-    { key: 'info', label: '信息', color: '#6366f1' },
-    { key: 'warning', label: '警告', color: '#f59e0b' },
-    { key: 'error', label: '错误', color: '#ef4444' },
-    { key: 'debug', label: '调试', color: '#8a8aa0' },
+    { key: 'info', labelKey: 'net.levelInfo', color: '#6366f1' },
+    { key: 'warning', labelKey: 'net.levelWarn', color: '#f59e0b' },
+    { key: 'error', labelKey: 'net.levelError', color: '#ef4444' },
+    { key: 'debug', labelKey: 'net.levelDebug', color: '#8a8aa0' },
   ];
   const logState = {
     entries: [],      // { id, level, text, ts }
@@ -97,14 +101,14 @@
 
   function api(path, options) {
     if (!window.OCApp || typeof window.OCApp.api !== 'function') {
-      return Promise.reject(new Error('OCApp 未就绪'));
+      return Promise.reject(new Error(t('error.appNotReady')));
     }
     return window.OCApp.api(path, options);
   }
 
   function openWS(path) {
     if (!window.OCApp || typeof window.OCApp.ws !== 'function') {
-      throw new Error('OCApp.ws 不可用');
+      throw new Error(t('error.wsUnavailable'));
     }
     const ws = window.OCApp.ws(path);
     if (ws) sockets.push(ws);
@@ -133,7 +137,7 @@
     if (m.destinationIP) {
       return m.destinationIP + (m.destinationPort ? ':' + m.destinationPort : '');
     }
-    return m.destinationPort ? '端口 ' + m.destinationPort : '未知目标';
+    return m.destinationPort ? t('common.port') + ' ' + m.destinationPort : t('net.unknownDest');
   }
 
   function connCard(c) {
@@ -157,17 +161,17 @@
             <div style="font-size:11px;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(type)}${network ? ' · ' + esc(network) : ''}</div>
           </div>
           <button class="btn ghost" data-conn-id="${esc(c && c.id)}"
-                  style="width:auto;margin:0;padding:6px 12px;font-size:12px;border-radius:8px;flex-shrink:0">断开</button>
+                  style="width:auto;margin:0;padding:6px 12px;font-size:12px;border-radius:8px;flex-shrink:0">${t('net.disconnect')}</button>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;font-size:12px">
-          <div style="min-width:0"><div style="color:var(--muted)">规则</div>
+          <div style="min-width:0"><div style="color:var(--muted)">${t('net.rules')}</div>
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rule)}${rulePayload ? ' · ' + esc(rulePayload) : ''}</div></div>
-          <div style="min-width:0"><div style="color:var(--muted)">链路</div>
+          <div style="min-width:0"><div style="color:var(--muted)">${t('net.chain')}</div>
             <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(chains.join(' → '))}">${esc(chains.length ? chains.join(' → ') : '—')}</div></div>
-          <div><div style="color:var(--muted)">上传</div><div style="color:#22c55e">${fmtBytes(up)}</div></div>
-          <div><div style="color:var(--muted)">下载</div><div style="color:#60a5fa">${fmtBytes(down)}</div></div>
-          <div><div style="color:var(--muted)">总流量</div><div>${fmtBytes(total)}</div></div>
-          <div><div style="color:var(--muted)">耗时</div><div>${esc(dur)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.upload')}</div><div style="color:#22c55e">${fmtBytes(up)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.download')}</div><div style="color:#60a5fa">${fmtBytes(down)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.totalTraffic')}</div><div>${fmtBytes(total)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.duration')}</div><div>${esc(dur)}</div></div>
         </div>
       </div>`;
   }
@@ -182,17 +186,17 @@
     return `
       <div class="card">
         <div style="display:flex;align-items:baseline;justify-content:space-between">
-          <div style="color:var(--muted);font-size:12px">活动连接</div>
+          <div style="color:var(--muted);font-size:12px">${t('net.activeConns')}</div>
           <div style="font-size:18px;font-weight:600">${conns.length}</div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;margin-top:8px">
-          <div><div style="color:var(--muted)">本机累计上传</div><div style="color:#22c55e">${fmtBytes(uploadTotal)}</div></div>
-          <div><div style="color:var(--muted)">本机累计下载</div><div style="color:#60a5fa">${fmtBytes(downloadTotal)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.totalUpload')}</div><div style="color:#22c55e">${fmtBytes(uploadTotal)}</div></div>
+          <div><div style="color:var(--muted)">${t('net.totalDownload')}</div><div style="color:#60a5fa">${fmtBytes(downloadTotal)}</div></div>
         </div>
-        <div class="hint" style="margin:8px 0 0">累计值自内核启动起算，内核重启后归零。</div>
+        <div class="hint" style="margin:8px 0 0">${t('net.sumHint')}</div>
         <div style="display:flex;gap:8px;margin-top:12px">
-          <button class="btn ghost" id="btn-conn-refresh" style="margin:0;flex:1;padding:10px;font-size:13px">刷新</button>
-          <button class="btn" id="btn-conn-killall" style="margin:0;flex:1;padding:10px;font-size:13px;background:#ef4444">断开全部</button>
+          <button class="btn ghost" id="btn-conn-refresh" style="margin:0;flex:1;padding:10px;font-size:13px">${t('common.refresh')}</button>
+          <button class="btn" id="btn-conn-killall" style="margin:0;flex:1;padding:10px;font-size:13px;background:#ef4444">${t('net.disconnectAll')}</button>
         </div>
       </div>`;
   }
@@ -201,10 +205,10 @@
     return `
       <div id="conn-summary"></div>
       <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between">
-        <div class="hint" style="margin:0" id="conn-status">准备中…</div>
-        <div class="hint" style="margin:0">每 3 秒自动刷新</div>
+        <div class="hint" style="margin:0" id="conn-status">${t('net.preparing')}</div>
+        <div class="hint" style="margin:0">${t('net.autoRefresh')}</div>
       </div>
-      <div id="conn-list"><div class="spinner">加载中…</div></div>`;
+      <div id="conn-list"><div class="spinner">${t('common.loading')}</div></div>`;
   }
 
   function bindConnections() {
@@ -223,11 +227,11 @@
       scrollTop = scrollHost ? scrollHost.scrollTop : 0;
       sumEl.innerHTML = connSummary(conns, connState.dlTotal, connState.upTotal);
       if (!conns.length) {
-        listEl.innerHTML = '<div class="empty">当前没有活动连接</div>';
+        listEl.innerHTML = '<div class="empty">' + t('net.noConns') + '</div>';
       } else {
         listEl.innerHTML = conns.map(connCard).join('');
       }
-      if (statusEl) statusEl.textContent = status || ('共 ' + conns.length + ' 条连接');
+      if (statusEl) statusEl.textContent = status || t('net.connCount', conns.length);
       if (scrollHost) scrollHost.scrollTop = scrollTop;
       bindListEvents();
     }
@@ -251,14 +255,14 @@
       if (connState.busy) return;
       connState.busy = true;
       const btn = document.getElementById('btn-conn-killall');
-      if (btn) { btn.disabled = true; btn.textContent = '断开中…'; }
+      if (btn) { btn.disabled = true; btn.textContent = t('net.disconnecting'); }
       api('/connections', { method: 'DELETE' })
-        .then(() => { if (alive(myGen)) toast('已断开全部连接'); })
-        .catch((e) => toast('断开失败: ' + e.message, 3000))
+        .then(() => { if (alive(myGen)) toast(t('net.allDisconnected')); })
+        .catch((e) => toast(t('net.disconnectFailed', e.message), 3000))
         .then(() => {
           connState.busy = false;
           if (!alive(myGen)) return;
-          if (btn) { btn.disabled = false; btn.textContent = '断开全部'; }
+          if (btn) { btn.disabled = false; btn.textContent = t('net.disconnectAll'); }
           load(true);
         });
     }
@@ -268,12 +272,12 @@
       connState.busy = true;
       if (btn) { btn.disabled = true; btn.textContent = '…'; }
       api('/connections/' + encodeURIComponent(id), { method: 'DELETE' })
-        .then(() => { if (alive(myGen)) toast('已断开该连接'); })
-        .catch((e) => toast('断开失败: ' + e.message, 3000))
+        .then(() => { if (alive(myGen)) toast(t('net.connDisconnected')); })
+        .catch((e) => toast(t('net.disconnectFailed', e.message), 3000))
         .then(() => {
           connState.busy = false;
           if (!alive(myGen)) return;
-          if (btn) { btn.disabled = false; btn.textContent = '断开'; }
+          if (btn) { btn.disabled = false; btn.textContent = t('net.disconnect'); }
           load(true);
         });
     }
@@ -285,7 +289,7 @@
       if (!manual && connState.busy) return;
       inflight = true;
       connState.loading = true;
-      if (statusEl) statusEl.textContent = '刷新中…';
+      if (statusEl) statusEl.textContent = t('pull.refreshing');
       api('/connections')
         .then((data) => {
           inflight = false;
@@ -300,20 +304,22 @@
             .sort((a, b) => (num(b.upload) + num(b.download)) - (num(a.upload) + num(a.download)));
           const d = new Date();
           const p = (v) => (v < 10 ? '0' + v : '' + v);
-          paint('共 ' + conns.length + ' 条 · 更新于 ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+          paint(t('net.updatedAt', conns.length,
+            p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())));
         })
         .catch((e) => {
           inflight = false;
           if (!alive(myGen)) return;
           connState.loading = false;
-          connState.error = e.message || '加载失败';
+          connState.error = e.message || t('common.loadFailed');
           sumEl.innerHTML = connSummary([], 0, 0);
-          listEl.innerHTML = '<div class="empty">加载失败<br><span style="font-size:12px">' +
-            esc(connState.error) + '</span><br><br><button class="btn" id="btn-conn-retry">重试</button></div>';
+          listEl.innerHTML = '<div class="empty">' + t('common.loadFailed') + '<br><span style="font-size:12px">' +
+            esc(connState.error) + '</span><br><br><button class="btn" id="btn-conn-retry">' +
+            t('common.retry') + '</button></div>';
           const retry = document.getElementById('btn-conn-retry');
           if (retry) retry.addEventListener('click', () => load(true));
-          if (statusEl) statusEl.textContent = '加载失败';
-          if (manual) toast('加载失败: ' + connState.error, 3000);
+          if (statusEl) statusEl.textContent = t('common.loadFailed');
+          if (manual) toast(t('common.loadFailedWith', connState.error), 3000);
         });
     }
 
@@ -330,11 +336,11 @@
   function renderRules() {
     return `
       <div class="card">
-        <input id="rule-q" placeholder="搜索规则类型 / 载荷 / 目标代理" value="${esc(ruleState.q)}"
+        <input id="rule-q" placeholder="${esc(t('net.ruleSearchPh'))}" value="${esc(ruleState.q)}"
                autocapitalize="none" spellcheck="false" style="margin-bottom:0">
-        <div class="hint" id="rule-status" style="margin-top:8px">${ruleState.loading ? '加载中…' : ''}</div>
+        <div class="hint" id="rule-status" style="margin-top:8px">${ruleState.loading ? t('common.loading') : ''}</div>
       </div>
-      <div id="rule-list"><div class="spinner">加载中…</div></div>
+      <div id="rule-list"><div class="spinner">${t('common.loading')}</div></div>
       <div id="rule-more"></div>`;
   }
 
@@ -362,14 +368,14 @@
       const list = filtered();
       const show = list.slice(0, ruleState.limit);
       if (!ruleState.all.length && !ruleState.loading) {
-        listEl.innerHTML = '<div class="empty">没有拿到规则' +
+        listEl.innerHTML = '<div class="empty">' + t('net.noRules') +
           (ruleState.error ? '<br><span style="font-size:12px">' + esc(ruleState.error) + '</span>' : '') +
-          '<br><br><button class="btn" id="btn-rule-retry">重试</button></div>';
+          '<br><br><button class="btn" id="btn-rule-retry">' + t('common.retry') + '</button></div>';
         const retry = document.getElementById('btn-rule-retry');
         if (retry) retry.addEventListener('click', load);
         moreEl.innerHTML = '';
       } else if (!list.length) {
-        listEl.innerHTML = '<div class="empty">没有匹配「' + esc(ruleState.q) + '」的规则</div>';
+        listEl.innerHTML = '<div class="empty">' + t('net.noMatch', esc(ruleState.q)) + '</div>';
         moreEl.innerHTML = '';
       } else {
         listEl.innerHTML = show.map((r) => `
@@ -379,35 +385,35 @@
               <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px">${esc(r.payload || '—')}</span>
             </div>
             <div style="display:flex;gap:8px;align-items:baseline;margin-top:7px;font-size:12px">
-              <span style="color:var(--muted);flex-shrink:0">目标</span>
+              <span style="color:var(--muted);flex-shrink:0">${t('net.target')}</span>
               <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.target || r.proxy || '—')}</span>
               ${r.size ? '<span style="color:var(--muted);flex-shrink:0">' + esc(r.size) + '</span>' : ''}
             </div>
           </div>`).join('');
         if (list.length > show.length) {
-          moreEl.innerHTML = '<button class="btn ghost" id="btn-rule-more" style="margin-top:4px">加载更多（还有 ' +
-            (list.length - show.length) + ' 条）</button>';
+          moreEl.innerHTML = '<button class="btn ghost" id="btn-rule-more" style="margin-top:4px">' +
+            t('net.loadMore', list.length - show.length) + '</button>';
           const more = document.getElementById('btn-rule-more');
           if (more) more.addEventListener('click', () => {
             ruleState.limit += 100;
             paint();
           });
         } else {
-          moreEl.innerHTML = '<div class="hint" style="text-align:center">已显示全部 ' + list.length + ' 条</div>';
+          moreEl.innerHTML = '<div class="hint" style="text-align:center">' + t('net.allShown', list.length) + '</div>';
         }
       }
       if (statusEl) {
         statusEl.textContent = ruleState.loading
-          ? '加载中…'
-          : '共 ' + ruleState.all.length + ' 条规则，匹配 ' + list.length + ' 条';
+          ? t('common.loading')
+          : t('net.ruleMatch', ruleState.all.length, list.length);
       }
     }
 
     function load() {
       ruleState.loading = true;
       ruleState.error = '';
-      if (statusEl) statusEl.textContent = '加载中…';
-      if (listEl) listEl.innerHTML = '<div class="spinner">加载中…</div>';
+      if (statusEl) statusEl.textContent = t('common.loading');
+      if (listEl) listEl.innerHTML = '<div class="spinner">' + t('common.loading') + '</div>';
       const mySeq = ++ruleState.seq;
       api('/rules')
         .then((data) => {
@@ -423,9 +429,9 @@
         .catch((e) => {
           if (!alive(myGen) || mySeq !== ruleState.seq) return;
           ruleState.loading = false;
-          ruleState.error = e.message || '加载失败';
+          ruleState.error = e.message || t('common.loadFailed');
           paint();
-          toast('规则加载失败: ' + ruleState.error, 3000);
+          toast(t('net.ruleLoadFailed', ruleState.error), 3000);
         });
     }
 
@@ -447,24 +453,24 @@
     const levels = LOG_LEVELS.map((l) => `
       <button class="btn ghost" data-log-level="${l.key}"
               style="${logState.level === l.key ? 'background:rgba(99,102,241,.22);color:#c7d2fe;border:1px solid #6366f1' : ''};
-                     width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${l.label}</button>`).join('');
+                     width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${t(l.labelKey)}</button>`).join('');
 
     return `
       <div class="card">
         <div style="display:flex;gap:6px">${levels}</div>
         <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn ghost" id="btn-log-pause" style="margin:0;flex:1;padding:10px;font-size:13px">${logState.paused ? '继续' : '暂停'}</button>
-          <button class="btn ghost" id="btn-log-clear" style="margin:0;flex:1;padding:10px;font-size:13px">清空</button>
-          <button class="btn ghost" id="btn-log-reconnect" style="margin:0;flex:1;padding:10px;font-size:13px">重连</button>
+          <button class="btn ghost" id="btn-log-pause" style="margin:0;flex:1;padding:10px;font-size:13px">${logState.paused ? t('net.resume') : t('net.pause')}</button>
+          <button class="btn ghost" id="btn-log-clear" style="margin:0;flex:1;padding:10px;font-size:13px">${t('net.clear')}</button>
+          <button class="btn ghost" id="btn-log-reconnect" style="margin:0;flex:1;padding:10px;font-size:13px">${t('net.reconnect')}</button>
         </div>
-        <div class="hint" id="log-status" style="margin-top:8px">正在连接…</div>
+        <div class="hint" id="log-status" style="margin-top:8px">${t('common.connecting')}</div>
       </div>
       <div id="log-list" style="background:#15151d;border:1px solid #26263a;border-radius:14px;padding:8px;
            height:58vh;min-height:240px;overflow-y:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
            font-size:12px;line-height:1.55;-webkit-overflow-scrolling:touch">
-        <div class="spinner">等待日志…</div>
+        <div class="spinner">${t('net.waitingLogs')}</div>
       </div>
-      <div class="hint" style="margin-top:8px">最多保留最近 500 条；暂停时仍在后台接收，点「继续」后补上。</div>`;
+      <div class="hint" style="margin-top:8px">${t('net.logBufferHint')}</div>`;
   }
 
   function logColor(level) {
@@ -476,9 +482,9 @@
 
   function logLabel(level) {
     for (let i = 0; i < LOG_LEVELS.length; i++) {
-      if (LOG_LEVELS[i].key === level) return LOG_LEVELS[i].label;
+      if (LOG_LEVELS[i].key === level) return t(LOG_LEVELS[i].labelKey);
     }
-    return level || '信息';
+    return level || t('net.levelInfo');
   }
 
   function logLineHtml(e) {
@@ -554,13 +560,13 @@
   function connectLogs() {
     const myGen = gen;
     if (logState.sock) { closeSocket(logState.sock); logState.sock = null; }
-    setLogStatus('正在连接…', '#8a8aa0');
+    setLogStatus(t('common.connecting'), '#8a8aa0');
 
     let ws;
     try {
       ws = openWS('/logs?level=' + encodeURIComponent(logState.level));
     } catch (e) {
-      setLogStatus('无法建立连接：' + e.message, '#ef4444');
+      setLogStatus(t('net.cannotConnect', e.message), '#ef4444');
       return;
     }
     logState.sock = ws;
@@ -568,7 +574,7 @@
     ws.onopen = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
       logState.attempts = 0;
-      setLogStatus('已连接 · 实时接收中', '#22c55e');
+      setLogStatus(t('net.logConnected'), '#22c55e');
     };
 
     ws.onmessage = function (ev) {
@@ -581,19 +587,19 @@
 
     ws.onerror = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
-      setLogStatus('连接出错，正在重试…', '#ef4444');
+      setLogStatus(t('net.reconnecting'), '#ef4444');
     };
 
     ws.onclose = function () {
       if (!alive(myGen) || logState.sock !== ws) return;
       logState.sock = null;
       if (logState.attempts >= 3) {
-        setLogStatus('连接已断开（重试 3 次失败），可点「重连」', '#ef4444');
-        toast('日志连接失败，请检查路由器是否在线', 3000);
+        setLogStatus(t('net.logDisconnected'), '#ef4444');
+        toast(t('net.logConnFailed'), 3000);
         return;
       }
       logState.attempts++;
-      setLogStatus('连接已断开，' + (logState.attempts) + '/3 秒后重连…', '#f59e0b');
+      setLogStatus(t('net.reconnectIn', logState.attempts), '#f59e0b');
       if (logState.retryTimer) clearTimeout(logState.retryTimer);
       logState.retryTimer = setTimeout(() => {
         logState.retryTimer = null;
@@ -609,7 +615,7 @@
     if (!listEl) return;
 
     logState.renderedIds = new Set();
-    listEl.innerHTML = '<div class="spinner">等待日志…</div>';
+    listEl.innerHTML = '<div class="spinner">' + t('net.waitingLogs') + '</div>';
 
     // 级别切换
     const lvlBtns = document.querySelectorAll('[data-log-level]');
@@ -624,21 +630,21 @@
           bar.innerHTML = LOG_LEVELS.map((l) => `
             <button class="btn ghost" data-log-level="${l.key}"
                     style="${logState.level === l.key ? 'background:rgba(99,102,241,.22);color:#c7d2fe;border:1px solid #6366f1' : ''};
-                           width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${l.label}</button>`).join('');
+                           width:auto;margin:0;padding:7px 12px;font-size:12px;border-radius:8px;flex:1">${t(l.labelKey)}</button>`).join('');
           const nb = bar.querySelectorAll('[data-log-level]');
           for (let j = 0; j < nb.length; j++) {
             nb[j].addEventListener('click', () => {
               const lv2 = nb[j].getAttribute('data-log-level');
               if (lv2 === logState.level) return;
               logState.level = lv2;
-              pushLog('info', '日志级别切换为 ' + logLabel(lv2));
+              pushLog('info', t('net.logLevelChanged', logLabel(lv2)));
               logState.attempts = 0;
               if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
               connectLogs();
             });
           }
         }
-        pushLog('info', '日志级别切换为 ' + logLabel(lv));
+        pushLog('info', t('net.logLevelChanged', logLabel(lv)));
         logState.attempts = 0;
         if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
         connectLogs();
@@ -650,7 +656,7 @@
     if (pauseBtn) {
       pauseBtn.addEventListener('click', () => {
         logState.paused = !logState.paused;
-        pauseBtn.textContent = logState.paused ? '继续' : '暂停';
+        pauseBtn.textContent = logState.paused ? t('net.resume') : t('net.pause');
         if (!logState.paused) flushLogs();
       });
     }
@@ -663,7 +669,7 @@
         logState.renderedIds = new Set();
         logState.seq++;
         listEl.innerHTML = '';
-        pushLog('info', '日志已清空');
+        pushLog('info', t('net.logsCleared'));
         flushLogs();
       });
     }
@@ -674,7 +680,7 @@
       reBtn.addEventListener('click', () => {
         logState.attempts = 0;
         if (logState.retryTimer) { clearTimeout(logState.retryTimer); logState.retryTimer = null; }
-        pushLog('info', '手动重连日志流…');
+        pushLog('info', t('net.manualReconnect'));
         connectLogs();
       });
     }
@@ -692,26 +698,26 @@
     return `
       <div class="card">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px">
-          <div><div style="color:var(--muted)">当前上行</div>
+          <div><div style="color:var(--muted)">${t('net.curUp')}</div>
             <div id="tr-up" style="font-size:20px;font-weight:600;color:#22c55e">0 B/s</div></div>
-          <div><div style="color:var(--muted)">当前下行</div>
+          <div><div style="color:var(--muted)">${t('net.curDown')}</div>
             <div id="tr-down" style="font-size:20px;font-weight:600;color:#60a5fa">0 B/s</div></div>
-          <div><div style="color:var(--muted)">上行峰值</div>
+          <div><div style="color:var(--muted)">${t('net.peakUp')}</div>
             <div id="tr-peak-up" style="font-size:14px;color:#22c55e">0 B/s</div></div>
-          <div><div style="color:var(--muted)">下行峰值</div>
+          <div><div style="color:var(--muted)">${t('net.peakDown')}</div>
             <div id="tr-peak-down" style="font-size:14px;color:#60a5fa">0 B/s</div></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
-          <span id="tr-status" class="hint" style="margin:0;flex:1">正在连接…</span>
-          <button class="btn ghost" id="btn-tr-reset" style="width:auto;margin:0;padding:6px 12px;font-size:12px;border-radius:8px">重置峰值</button>
+          <span id="tr-status" class="hint" style="margin:0;flex:1">${t('common.connecting')}</span>
+          <button class="btn ghost" id="btn-tr-reset" style="width:auto;margin:0;padding:6px 12px;font-size:12px;border-radius:8px">${t('net.resetPeak')}</button>
         </div>
       </div>
       <div class="card" style="padding:10px">
         <canvas id="tr-canvas" style="width:100%;height:160px;display:block;border-radius:8px;background:#0f0f16"></canvas>
         <div class="hint" style="display:flex;justify-content:space-between;margin-top:8px">
-          <span><span style="color:#22c55e">■</span> 上行</span>
-          <span><span style="color:#3b82f6">■</span> 下行</span>
-          <span>最近 60 秒</span>
+          <span><span style="color:#22c55e">■</span> ${t('net.up')}</span>
+          <span><span style="color:#3b82f6">■</span> ${t('net.down')}</span>
+          <span>${t('net.last60s')}</span>
         </div>
       </div>`;
   }
@@ -816,7 +822,7 @@
     ctx.textBaseline = 'alphabetic';
     ctx.fillText('-60s', padL, h - 2);
     ctx.textAlign = 'right';
-    ctx.fillText('现在', padL + plotW, h - 2);
+    ctx.fillText(t('net.now'), padL + plotW, h - 2);
   }
 
   function trafficPaint() {
@@ -841,13 +847,13 @@
   function connectTraffic() {
     const myGen = gen;
     if (trafficState.sock) { closeSocket(trafficState.sock); trafficState.sock = null; }
-    trafficSetStatus('正在连接…', '#8a8aa0');
+    trafficSetStatus(t('common.connecting'), '#8a8aa0');
 
     let ws;
     try {
       ws = openWS('/traffic');
     } catch (e) {
-      trafficSetStatus('无法建立连接：' + e.message, '#ef4444');
+      trafficSetStatus(t('net.cannotConnect', e.message), '#ef4444');
       return;
     }
     trafficState.sock = ws;
@@ -855,7 +861,7 @@
     ws.onopen = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
       trafficState.attempts = 0;
-      trafficSetStatus('已连接 · 每秒采样', '#22c55e');
+      trafficSetStatus(t('net.trafficConnected'), '#22c55e');
     };
 
     ws.onmessage = function (ev) {
@@ -878,19 +884,19 @@
 
     ws.onerror = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
-      trafficSetStatus('连接出错，正在重试…', '#ef4444');
+      trafficSetStatus(t('net.reconnecting'), '#ef4444');
     };
 
     ws.onclose = function () {
       if (!alive(myGen) || trafficState.sock !== ws) return;
       trafficState.sock = null;
       if (trafficState.attempts >= 3) {
-        trafficSetStatus('连接已断开（重试 3 次失败），请检查路由器是否在线', '#ef4444');
-        toast('流量连接失败，请检查路由器是否在线', 3000);
+        trafficSetStatus(t('net.trafficDisconnected'), '#ef4444');
+        toast(t('net.trafficConnFailed'), 3000);
         return;
       }
       trafficState.attempts++;
-      trafficSetStatus('连接已断开，2 秒后重连（' + trafficState.attempts + '/3）', '#f59e0b');
+      trafficSetStatus(t('net.trafficReconnect', trafficState.attempts), '#f59e0b');
       if (trafficState.retryTimer) clearTimeout(trafficState.retryTimer);
       trafficState.retryTimer = setTimeout(() => {
         trafficState.retryTimer = null;
@@ -933,7 +939,7 @@
         trafficState.peakUp = trafficState.curUp;
         trafficState.peakDown = trafficState.curDown;
         trafficPaint();
-        toast('峰值已重置');
+        toast(t('net.peakReset'));
       });
     }
 
@@ -947,20 +953,21 @@
 
   /* 状态页内部的子页签：app.js 通过 OCApp.setNetTab(tab) 切换并重新 render/bind */
   const NET_TABS = [
-    { key: 'connections', label: '连接', icon: '🔗' },
-    { key: 'rules', label: '规则', icon: '📋' },
-    { key: 'logs', label: '日志', icon: '📜' },
-    { key: 'traffic', label: '流量', icon: '📈' },
+    { key: 'connections', labelKey: 'net.tabConns', icon: '🔗' },
+    // i18n.js 没有 net.tabRules，规则页签复用 net.rules（中「规则」/ 英「Rules」，语义一致）
+    { key: 'rules', labelKey: 'net.rules', icon: '📋' },
+    { key: 'logs', labelKey: 'net.tabLogs', icon: '📜' },
+    { key: 'traffic', labelKey: 'net.tabTraffic', icon: '📈' },
   ];
 
   function netTabBar(active) {
-    return '<div style="display:flex;gap:6px;margin-bottom:10px">' + NET_TABS.map((t) => {
-      const on = t.key === active;
-      return '<button data-net-tab="' + t.key + '"' +
+    return '<div style="display:flex;gap:6px;margin-bottom:10px">' + NET_TABS.map((def) => {
+      const on = def.key === active;
+      return '<button data-net-tab="' + def.key + '"' +
         ' style="flex:1;padding:9px 4px;border-radius:10px;font-size:12px;border:1px solid ' +
         (on ? '#6366f1' : '#26263a') + ';background:' + (on ? 'rgba(99,102,241,.20)' : '#15151d') +
         ';color:' + (on ? '#c7d2fe' : '#8a8aa0') + '">' +
-        '<span style="display:block;font-size:15px;line-height:1.2">' + t.icon + '</span>' + t.label + '</button>';
+        '<span style="display:block;font-size:15px;line-height:1.2">' + def.icon + '</span>' + t(def.labelKey) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -979,7 +986,7 @@
   }
 
   function render(which) {
-    if (NET_TABS.every((t) => t.key !== which)) which = 'connections';
+    if (NET_TABS.every((def) => def.key !== which)) which = 'connections';
     tab = which;
     const bar = netTabBar(which);
     if (which === 'connections') return bar + renderConnections();
@@ -990,7 +997,7 @@
 
   function bind(which) {
     if (!window.OCApp) {
-      toast('OCApp 尚未初始化', 2500);
+      toast(t('error.appNotInit'), 2500);
       return;
     }
     bindNetTabBar();

@@ -11,6 +11,10 @@
 (function () {
   'use strict';
 
+  // i18n 取词。本文件在 index.html 里排在 app.js 之前加载，取词时 OCApp 可能还没出现，
+  // 所以每次调用都现取；OCApp 没起来就退回 key 本身，界面不至于白屏。
+  const t = (k, ...a) => (window.OCApp && window.OCApp.t) ? window.OCApp.t(k, ...a) : k;
+
   var LS_ONBOARDED = 'oc_onboarded';
   var LS_CFG = 'oc_cfg_v1';
   var HOST_INPUT = '#f-host';
@@ -146,59 +150,60 @@
   function stepsHtml() {
     var dots = '';
     for (var i = 1; i <= 3; i++) dots += '<i class="' + (i === step ? 'on' : '') + '"></i>';
-    return '<div class="oc-step">第 ' + step + ' 步 / 共 3 步</div><div class="oc-dots">' + dots + '</div>';
+    return '<div class="oc-step">' + t('onboarding.stepN', step, 3) + '</div><div class="oc-dots">' + dots + '</div>';
   }
 
   function cardHtml() {
     var body = '';
     if (step === 1) {
+      // t() 的返回值直接进 innerHTML：参数里的 <b> 是页面代码的一部分，
+      // 语言包里只有 {0}，标签必须原样传，不能转义（否则会显示成字面量）。
       body = ''
-        + '<div class="oc-title">OC 面板</div>'
+        + '<div class="oc-title">' + t('app.title') + '</div>'
         + '<div class="oc-body">'
-        +   '<p>在手机上管理路由器上的 <b>OpenClash</b>：切节点、看延迟、查连接、更新订阅。</p>'
-        +   '<p>不需要每次打开都登录 LuCI，配置只存在本机，不上传任何地方。</p>'
-        +   '<p>整个过程大约 1 分钟，现在开始吧。</p>'
+        +   '<p>' + t('onboarding.hero', '<b>OpenClash</b>') + '</p>'
+        +   '<p>' + t('onboarding.hero3') + '</p>'
+        +   '<p>' + t('onboarding.hero4') + '</p>'
         + '</div>'
         + stepsHtml()
-        + '<div class="oc-actions"><button class="btn" data-oc="next">开始设置</button></div>';
+        + '<div class="oc-actions"><button class="btn" data-oc="next">' + t('onboarding.start') + '</button></div>';
     } else if (step === 2) {
       body = ''
-        + '<div class="oc-title">填地址和密钥</div>'
+        + '<div class="oc-title">' + t('onboarding.step2Title') + '</div>'
         + '<div class="oc-body">'
-        +   '<p>地址就是路由器在局域网里的 IP，端口默认 <b>9090</b>。</p>'
-        +   '<p>密钥在 <b>LuCI → 服务 → OpenClash → 插件设置 → 外部控制</b> 里找'
-        +   '（英文界面叫 Dashboard Settings）。</p>'
-        +   '<p>下面这两个框已经替你标出来了，填完点「下一步」。</p>'
+        +   '<p>' + t('onboarding.addrHint', '<b>9090</b>') + '</p>'
+        +   '<p>' + t('onboarding.secretHint', '<b>' + t('common.secretPath') + '</b>') + '</p>'
+        +   '<p>' + t('onboarding.step2Hint') + '</p>'
         + '</div>'
         + stepsHtml()
         + '<div class="oc-actions">'
-        +   '<button class="btn ghost" data-oc="to-settings">去设置页</button>'
-        +   '<button class="btn" data-oc="next">下一步</button>'
+        +   '<button class="btn ghost" data-oc="to-settings">' + t('onboarding.toSettings') + '</button>'
+        +   '<button class="btn" data-oc="next">' + t('onboarding.next') + '</button>'
         + '</div>';
     } else {
-      body = '<div class="oc-title">测一下连不连得上</div>';
+      body = '<div class="oc-title">' + t('onboarding.step3Title') + '</div>';
       if (state === 'testing') {
-        body += '<div class="oc-busy"><span class="sw-spin"></span>正在连接…</div>';
+        body += '<div class="oc-busy"><span class="sw-spin"></span>' + t('common.connecting') + '</div>';
       } else if (state === 'ok') {
         body += '<div class="oc-ok">✅ ' + esc(stateMsg) + '</div>'
-          + '<div class="oc-body"><p>可以开始用了。切节点、看延迟都在「代理」页。</p></div>';
+          + '<div class="oc-body"><p>' + t('onboarding.doneHint') + '</p></div>';
       } else if (state === 'fail') {
-        body += '<div class="oc-err">❌ 连不上，检查地址 / 端口 / 密钥</div>'
+        body += '<div class="oc-err">' + t('onboarding.connFailed') + '</div>'
           + '<div class="oc-err-sub">' + esc(stateMsg) + '</div>';
       } else {
-        body += '<div class="oc-body"><p>点下面按钮，App 会拿刚填的地址和密钥连一次。</p></div>';
+        body += '<div class="oc-body"><p>' + t('onboarding.testHint') + '</p></div>';
       }
       var actions;
       if (state === 'ok') {
-        actions = '<div class="oc-actions"><button class="btn" data-oc="done">进入代理页</button></div>';
+        actions = '<div class="oc-actions"><button class="btn" data-oc="done">' + t('onboarding.gotoProxy') + '</button></div>';
       } else if (state === 'testing') {
-        actions = '<div class="oc-actions"><button class="btn ghost" data-oc="skip">跳过</button></div>';
+        actions = '<div class="oc-actions"><button class="btn ghost" data-oc="skip">' + t('onboarding.skip') + '</button></div>';
       } else {
         actions = '<div class="oc-actions">'
-          + '<button class="btn ghost" data-oc="retry">重试</button>'
-          + '<button class="btn" data-oc="done">进入代理页</button>'
+          + '<button class="btn ghost" data-oc="retry">' + t('common.retry') + '</button>'
+          + '<button class="btn" data-oc="done">' + t('onboarding.gotoProxy') + '</button>'
           + '</div>'
-          + '<div class="oc-actions"><button class="btn ghost" data-oc="skip">跳过引导</button></div>';
+          + '<div class="oc-actions"><button class="btn ghost" data-oc="skip">' + t('onboarding.skipAll') + '</button></div>';
       }
       body += stepsHtml() + actions;
     }
@@ -210,7 +215,7 @@
 
   function render() {
     if (!overlay) return;
-    var closeBtn = step === 1 ? '<button class="oc-x" data-oc="close" title="跳过引导">✕</button>' : '';
+    var closeBtn = step === 1 ? '<button class="oc-x" data-oc="close" title="' + t('onboarding.skipAll') + '">✕</button>' : '';
     overlay.innerHTML = '<div class="oc-card">'
       + '<div class="oc-top">' + closeBtn + '</div>'
       + cardHtml()
@@ -289,7 +294,7 @@
     if (api && typeof api.bridgeCall === 'function') {
       var active = (typeof api.activeRouter === 'function') ? api.activeRouter() : null;
       var profile = Object.assign({}, active || {}, {
-        name: (active && active.name) || '默认',
+        name: (active && active.name) || t('common.default'),
         backend: (active && active.backend) || 'mihomo',
         host: host,
         port: port,
@@ -328,7 +333,7 @@
       later(function () {
         if (seq !== testSeq) return;
         state = 'fail';
-        stateMsg = 'App 还没准备好，稍后再试';
+        stateMsg = t('onboarding.appNotReady');
         render();
       }, 400);
       return;
@@ -341,7 +346,7 @@
       done = true;
       if (seq !== testSeq) return;
       state = 'fail';
-      stateMsg = '连接超时（8 秒）。路由器没响应，或者地址不对';
+      stateMsg = t('onboarding.connTimeout');
       render();
     }, 8000);
 
@@ -355,13 +360,13 @@
         var raw = String((v && v.version) || '').trim();
         if (!raw) {
           state = 'fail';
-          stateMsg = '返回了空版本号，密钥可能不对';
+          stateMsg = t('onboarding.emptyVersion');
           render();
           return;
         }
         var ver = /^[vV]/.test(raw) ? raw : 'v' + raw;
         state = 'ok';
-        stateMsg = '连上了，mihomo ' + ver;
+        stateMsg = t('onboarding.connectedAs', ver);
         render();
       })
       .catch(function (e) {
@@ -370,7 +375,7 @@
         clearTimeout(timer);
         if (seq !== testSeq) return;
         state = 'fail';
-        stateMsg = (e && e.message) || '未知错误';
+        stateMsg = (e && e.message) || t('common.unknownError');
         render();
       });
   }
@@ -390,7 +395,7 @@
       if (step === 1) { goStep(2); return; }
       if (step === 2) {
         if (!document.querySelector(HOST_INPUT) || !document.querySelector(HOST_INPUT).value.trim()) {
-          toast('先填一下路由器地址', 2200);
+          toast(t('onboarding.fillAddressFirst'), 2200);
           var host = document.querySelector(HOST_INPUT);
           if (host) { scrollToEl(host); try { host.focus(); } catch (e) {} }
           return;
