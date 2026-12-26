@@ -519,14 +519,14 @@
       'settings.groupApp': 'App',
       'settings.summaryNotConfigured': 'Not configured',
       'settings.summaryNoRouter': 'No router yet',
-      'settings.summaryRouterCount': '{0} routers',
+      'settings.summaryRouterCount': 'Routers: {0}',
       'settings.summaryCurrent': 'Current: {0}',
       'settings.summaryFailoverOn': 'Auto-switch on',
       'settings.summaryFailoverOff': 'Auto-switch off',
       'settings.summarySshPassSaved': 'Password saved',
       'settings.summarySshPassMissing': 'No password',
       'settings.summaryBackup': 'Export / import encrypted',
-      'settings.summaryFavorites': '{0} favorites',
+      'settings.summaryFavorites': 'Favorites: {0}',
       'settings.historyRemovedNotice': 'Traffic history was removed from the nav bar. Collected data is still kept on this device.',
 
       // 通用动作 / 状态（跨页面复用）
