@@ -60,6 +60,16 @@ object GroupPicker {
      *                  传 null（`mode()` 失败、或调用方拿不到）**按 rule 处理** ——
      *                  保守地排除 `GLOBAL`，因为 rule 是 mihomo 的默认模式，
      *                  而 `GLOBAL` 只在 explicit global 模式下才有意义。
+     *
+     * ## 收藏命中判定与 [resolveMemberName] 一致
+     *
+     * 「这个收藏算不算命中了这个组」走的是 [resolveMemberName] 的判定，
+     * 而**不是**自己再数一遍「归一化后是否在成员集合里」。两者必须同源：
+     * 命中数决定选哪个组，而真正切节点时用的是 [resolveFavorites] →
+     * [resolveMemberName]。如果 pick 宽松、resolve 严格，就会出现
+     * 「pick 认为命中 / resolveFavorites 返回空」的分裂，选了一个收藏
+     * 其实切不过去的组（同组内有两个「去 emoji / 空白后同名」的成员时触发）。
+     *
      * @return 选中的组；[groups] 为空时返回 null
      */
     fun pick(
@@ -85,19 +95,22 @@ object GroupPicker {
 
         // 收藏名原样匹配，不做 trim：内核 `all` 里的名字和收藏里存的是同一份字符串，
         // 在这里 trim 反而会让「本来相等、但带空白」的名字匹配不上。
-        // 匹配本身走 sameNodeName（精确 + 归一化兜底），见 [normalizeNodeName]。
+        // 匹配本身走 resolveMemberName（精确 + 归一化兜底），见 [normalizeNodeName]。
         val favs = favorites.filter { it.isNotBlank() }.distinct()
 
         if (favs.isNotEmpty()) {
-            // 含收藏最多的组；命中数相同时取成员更多的那个（更像主组）
+            // 含收藏最多的组；命中数相同时取成员更多的那个（更像主组）。
+            //
+            // 命中判定**必须**和 [resolveMemberName] 完全一致 —— 它是故障自愈 / 磁贴
+            // 真正切节点时用的那把尺子。以前这里自己数「归一化后是否在成员集合里」，
+            // 少了 [resolveMemberName] 的「归一化歧义就判不可用」保护：
+            // 同组里有两个「去 emoji / 空白后同名」的成员时，这里会认为收藏命中了，
+            // 而 [resolveFavorites] 返回空列表 → 选了个收藏其实切不过去的组。
+            // 代价是每次判定都要遍历一遍 `g.all`（纯内存操作，量级 = 组数 × 收藏数 ×
+            // 成员数；调用频率是分钟级 —— 通知轮询 5min、小组件/磁贴/自愈都是用户动作，
+            // 不在 render 热路径上，实测规模 12 组 × 2 收藏 × 59 成员 ≈ 1416 次，可接受）。
             val hits = pool
-                .map { g ->
-                    val exact = g.all.toHashSet()
-                    val normalized = g.all.mapTo(HashSet()) { normalizeNodeName(it) }
-                    g to favs.count { fav ->
-                        fav in exact || normalizeNodeName(fav) in normalized
-                    }
-                }
+                .map { g -> g to favs.count { fav -> resolveMemberName(fav, g.all) != null } }
                 .filter { (_, hit) -> hit > 0 }
             if (hits.isNotEmpty()) {
                 return hits.maxWithOrNull(

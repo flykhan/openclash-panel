@@ -20,6 +20,9 @@ import org.junit.Test
  *  3. 命中数相同时取成员更多的组。
  *  4. 没有任何收藏信息时退回「成员最多的 Selector」。
  *  5. 名字归一化（去 emoji / 去空白 / 转小写）只用于兜底匹配，且**不是**子串匹配。
+ *  6. `pick()` 的收藏命中判定与 `resolveMemberName()` 同源：归一化歧义的收藏
+ *     **不**计入命中。否则 pick 会选中一个「收藏其实切不过去」的组
+ *     （[resolveFavorites] 对同一个组返回空列表）。
  */
 class GroupPickerTest {
 
@@ -231,6 +234,85 @@ class GroupPickerTest {
         assertTrue("resolveFavorites 也不该给出任何结果", GroupPicker.resolveFavorites(listOf("日本S01"), group.all).isEmpty())
         // 唯一命中时仍然正常返回真名
         assertEquals("🇯🇵 日本S01", GroupPicker.resolveMemberName("日本S01", listOf("🇯🇵 日本S01")))
+    }
+
+    @Test
+    fun `pick declines favorites that normalize ambiguously`() {
+        // 同组里有两个「去 emoji / 去空白后同名」的成员，收藏名却不是精确成员名
+        val ambiguous = selector("G", listOf("🇭🇰 香港01", "🇭🇰香港01", "🇺🇸 美国01"))
+        val clean = selector("H", listOf("🇯🇵 日本S01", "🇸🇬 新加坡S02"))
+
+        // 装置自检：这个收藏在 ambiguous 里确实是「归一化歧义」
+        assertNull(GroupPicker.resolveMemberName("香港01", ambiguous.all))
+        assertTrue(GroupPicker.resolveFavorites(listOf("香港01"), ambiguous.all).isEmpty())
+
+        // 改之前：ambiguous 会把歧义的香港01 算作命中（1）与 clean 的 日本S01（1）打平，
+        // 再靠成员多（3 > 2）赢下来 —— 选了个收藏其实切不过去的组。
+        // 改之后：歧义不计命中，ambiguous 是 0 命中，被过滤掉。
+        val picked = GroupPicker.pick(
+            listOf(ambiguous, clean),
+            favorites = listOf("香港01", "日本S01"),
+            mode = "rule"
+        )
+        assertEquals("收藏归一化歧义的组不该被计为命中", "H", picked?.name)
+
+        // 兜底路径不受影响：没有任何组能命中收藏时，仍然退回成员最多的 Selector，
+        // 不会因为「收藏有歧义」就把这个组整个判死
+        assertEquals(
+            "歧义收藏不计命中，但组本身仍可被兜底选中",
+            "G",
+            GroupPicker.pick(listOf(ambiguous, clean), favorites = listOf("香港01"), mode = "rule")?.name
+        )
+    }
+
+    @Test
+    fun `pick and resolveMemberName agree on ambiguous favorites`() {
+        // 歧义收藏 + 唯一命中的收藏混在同一个组里：歧义的那个**不能**增加命中数
+        val mixed = selector("D", listOf("🇭🇰香港01", "香港01 ", "🇯🇵 日本S01"))
+        // 两个干净命中的组，命中数 2
+        val clean2 = selector("F", listOf("A", "B"))
+        val favorites = listOf("香港01", "日本S01", "A", "B")
+
+        // 装置自检：mixed 只该有 1 个命中（日本S01），香港01 是歧义
+        assertNull(GroupPicker.resolveMemberName("香港01", mixed.all))
+        assertEquals(1, listOf("香港01", "日本S01").count { GroupPicker.resolveMemberName(it, mixed.all) != null })
+
+        // 改之前 mixed 会拿到 2 个命中（歧义的香港01 也被算上），与 F 打平后
+        // 靠成员多（3 > 2）赢下来；改之后 F 的 2 个干净命中获胜。
+        assertEquals(
+            "pick 的命中判定必须与 resolveMemberName 同源",
+            "F",
+            GroupPicker.pick(listOf(mixed, clean2), favorites = favorites, mode = "rule")?.name
+        )
+
+        // 一致性总检：pick 是否把某个收藏算作命中 ≡ resolveMemberName 能否解析出真名。
+        // 对手 Z 有 10 个成员但一个收藏都对不上 —— 于是「谁有命中谁赢」是唯一解释。
+        val rival = selector("Z", members("z", 10))
+        val scenarios = listOf(
+            selector("A", listOf("🇭🇰 香港01")) to listOf("香港01"),
+            selector("B", listOf("🇭🇰香港01")) to listOf("香港01"),
+            selector("C", listOf("🇭🇰 香港 01", "🇭🇰香港01")) to listOf("香港01"),
+            selector("E", listOf("🇯🇵 日本S01 | IEPL")) to listOf("日本S01 | IEPL")
+        )
+        scenarios.forEach { (g, favs) ->
+            val credited = favs.count { GroupPicker.resolveMemberName(it, g.all) != null }
+            val expected = if (credited > 0) g.name else "Z"
+            assertEquals(
+                "${g.name}: resolveMemberName 可解析 $credited 个收藏 → pick 该选 $expected",
+                expected,
+                GroupPicker.pick(listOf(g, rival), favs, mode = "rule")?.name
+            )
+        }
+
+        // 收紧是**单向**的：resolveMemberName 非 null ⇒ 精确命中或归一化唯一命中
+        // ⇒ 旧判定（归一化后在成员集合里）也命中。所以新判定只会「少算命中」，
+        // 不会凭空多选组。代价是下面这类病态配置里会少算：组内存在重复的同名成员
+        // （旧判定只看归一化集合里有没有，重复不算歧义）。
+        val duplicated = selector("Q", listOf("🇭🇰香港01", "香港01", "香港01"))
+        assertNull(
+            "组内有重复同名成员时，归一化兜底同样判不可用",
+            GroupPicker.resolveMemberName("香港01 ", duplicated.all)
+        )
     }
 
     @Test
