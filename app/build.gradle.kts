@@ -59,6 +59,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.webkit:webkit:1.14.0")
+    // Material 3：提供 DynamicColors（Android 12+ 系统取色）与 Material3 主题
+    implementation("com.google.android.material:material:1.13.0")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     // sshj 在 Android 上走 Keystore 生成 DH/EC 临时密钥会炸，换 mwiede/jsch
     // （JSCh 的维护分支，自带 X25519/Ed25519 实现，不依赖 JCE provider）

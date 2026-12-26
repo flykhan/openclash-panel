@@ -1,6 +1,7 @@
 package com.flykhan.openclash
 
 import android.app.Application
+import com.google.android.material.color.DynamicColors
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -19,6 +20,11 @@ class CrashApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Material You 动态取色：Android 12+ 用壁纸主色覆盖 Material3 主题色；
+        // 低版本（API 26-30）这是空操作，自动降级到 Material3 内置色板。
+        // 必须在 Activity 创建前注册，否则已启动的 Activity 拿不到取色结果。
+        DynamicColors.applyToActivitiesIfAvailable(this)
+
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
