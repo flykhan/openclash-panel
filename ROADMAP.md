@@ -1,23 +1,42 @@
 # 路线图
 
-最后更新：2026-12-26（v1.3.0）
+最后更新：2026-12-26（v1.4.0）
 
 ## 当前状态
 
-已发布 **v1.3.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.3.0
+已发布 **v1.4.0** → https://github.com/flykhan/openclash-panel/releases/tag/v1.4.0
 
 已完成：
 - M0 清理与开源
 - M1 原生外壳（MihomoClient / QS Tile / 常驻通知 / 小组件 / 加密配置）
 - M1.5 多路由器 + 收藏（Tile v2 / 小组件 v2）
 - M2 通用化（ProxyProvider 抽象 + JS 改走原生桥接）
-- M3 流量历史（SQLite 数据层 + 历史页 + 桥接 + 60 秒定时采样）
+- M3 流量历史（**v1.4.0 已下线**：mihomo 不提供历史接口，采样受 dataSync 6 小时上限限制，12 小时只攒到 267 行）
 - M4 体验打磨（Material You / 切换动画 / 首次引导 / 加密配置导入导出）
+- **v1.4.0 清理版**：修四个真 bug + 密钥泄漏 + 崩溃，加中英双语、三主题、四按钮风格、设置页六分组
+
+### v1.4.0 修了什么（四个都会静默出错）
+
+1. **策略组选择错误**：`pickPrimaryGroup()` 取「成员最多的 Selector」，mihomo 的 `GLOBAL` 有 59 个成员赢了，但路由器是 `mode=rule`，`GLOBAL` 根本不参与路由。导致故障自愈检不出真故障、通知和小组件显示错节点。
+2. **配置从未从 Keystore 恢复**：`window.__ocInitConfig` 前端从来没定义过（`git log -S` 证实），而且注入在 `onCreate` 的 IO 线程跑，`evaluateJavascript` 打在 `about:blank` 上被丢弃。这是「每次要重填」的真因。
+3. **密钥泄漏四处**：`profileToJson` 回传明文、`saveCfg` 写 localStorage、WS URL 带 `token=`、`dbg()` 把含密钥的回包写进 `/sdcard` 全局可读文件（release 也写）。
+4. **dataSync 六小时崩溃**：Android 15+ 上限到点调 `onTimeout()`，AOSP 默认实现是空方法体，不 `stopSelf()` 抛 `RemoteServiceException`。
+
+### 一个方法论教训
+
+`docs/POSTMORTEM.md` 的结论：**四次失败都是因为「成功」被定义成「没有报错」，而不是「一个可证伪的机器判据」**。四个问题同时命中两条：验证信号与真实结果脱钩（267 行像 12 小时数据、`BUILD SUCCESSFUL` 像产物完整），以及失败被静默吞掉（空 catch、`if (!data.id) return`、管道吞退出码）。
+
+这条现在变成了工作规范：每个子代理的报告必须区分「验证过的」和「未验证的」。
 
 进行中 / 下一步：
+- **M5**：见 `docs/ROADMAP_M5.md`（规划中）
+- 原生文案 i18n（通知/小组件 → `strings.xml`，进行中）
+- 一键诊断包（进行中）
 - 无障碍：TalkBack 标签、点击区域
+- 81 处 JS 硬编码颜色 → CSS 变量
+- 引导层语言切换
 - M2 的后端落地：sing-box / AdGuard Provider（接口与能力位已就绪）
-- JS 侧配置明文镜像 → 完全切到原生表单（见 README「已知限制」）
+- 单测（项目目前零测试）
 - Tile 长按、小组件轮询等 ROM 相关体验
 
 ## 总体目标
