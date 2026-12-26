@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84.svg)]()
 [![Mihomo](https://img.shields.io/badge/Mihomo-v1.19%2B-blue.svg)]()
-[![Version](https://img.shields.io/badge/version-1.3.0-8b5cf6.svg)]()
+[![Version](https://img.shields.io/badge/version-1.4.0-8b5cf6.svg)]()
 
 An Android app to control [OpenClash](https://github.com/vernesong/OpenClash) (Mihomo / Clash Meta) on your router — **without ever re-logging in**.
 
@@ -36,7 +36,6 @@ Port 9090 authenticates with a **static secret**. No TTL, no rotation, no expiry
 <td align="center"><b>Connections</b><br><img src="docs/images/connections.png" width="260"></td>
 </tr>
 <tr>
-<td align="center"><b>Traffic history</b><br><img src="docs/images/history.png" width="260"></td>
 <td align="center"><b>Routers</b><br><img src="docs/images/settings-routers.png" width="260"></td>
 <td align="center"><b>First run</b><br><img src="docs/images/onboarding.png" width="260"></td>
 </tr>
@@ -63,7 +62,7 @@ Port 9090 authenticates with a **static secret**. No TTL, no rotation, no expiry
 
 ### Native access
 - **Quick Settings tile**: cycles through your *favorited* nodes instead of blind-switching, shows the current node as its subtitle, and opens the app when you have no favorites yet
-- **Persistent notification**: current node + live speed, with **Switch / Speed test / Stop** actions; it also hosts the 60-second history sampling
+- **Persistent notification**: current node + live speed, with **Switch / Speed test / Stop** actions; it also hosts the 60-second history sampling (still running, but the tab that displayed it is gone)
 - **Automatic failover** (opt-in, off by default): runs inside the notification service, probes the current node every 30 s, switches to a favorited node after ~90 s of failures, then says so in the notification
 - **Home-screen widget**: router name, strategy group, current node, and up to 4 favorite chips you can tap to switch
 
@@ -71,12 +70,6 @@ Port 9090 authenticates with a **static secret**. No TTL, no rotation, no expiry
 - List / create / edit / delete subscriptions
 - Trigger an update, check remaining quota and expiry
 - Switch between downloaded config files
-
-### Traffic history
-- Dedicated **History** tab: today / 7 days / 30 days
-- Overview totals, node usage ranking, top 20 domains, daily trend
-- Sampled every 60 seconds by the foreground service, kept for 30 days, pruned automatically
-- "Sample once" button for an immediate reading
 
 ### Multi-router
 - Each router is its own profile: name, address, port, Dashboard Secret, SSH credentials, favorites, backend
@@ -102,9 +95,36 @@ ProxyProvider (interface)
 - Proxy API calls are mapped to native bridge commands, so the secret is used by the native provider rather than by page scripts (a `fetch` fallback remains for browser debugging)
 
 ### Settings & UX
-- **Material You** on Android 12+: the accent colour follows your wallpaper (accent only — the dark theme stays)
-- Dark theme, mobile-first layout, pull-to-refresh
+- Mobile-first layout, pull-to-refresh
 - Crash logs written to disk (for ROMs that block `adb logcat`)
+
+### Themes & appearance
+- **Three themes**, switched from **Settings → App → Appearance**: `Dark` (default), `AMOLED` (pure `#000000`, for OLED panels) and `Soft` (lower contrast, for long sessions)
+- **Four button styles** — filled / outlined / soft / ghost — chosen independently of the theme
+- The choice survives a restart and is applied by a small inline script in `<head>` *before* the stylesheet loads, so the first frame never paints the wrong theme
+- All three themes pass WCAG AA: **16 contrast checks each (3 × 16)** — body text ≥ 4.5:1, UI boundaries ≥ 3:1
+- `color-scheme: dark` is declared, so form controls and the first paint do not flash white
+- **Material You** still works on Android 12+, but only on the default theme, where the accent follows your wallpaper. `AMOLED` and `Soft` override the accent themselves, so the wallpaper colour does not reach them
+
+### Localization
+- **Chinese and English**, switched from **Settings → App → Language**
+- The choice is saved and reapplied on cold start; on a fresh install the app follows the system language (`zh*` → Chinese, anything else → English)
+- Switching re-renders the current page in place — no restart
+- **Coverage is partial and still rolling out.** The pack holds 376 keys per language and the switch works. Done so far: the navigation, the top bar, the three-step guide and subscriptions. The remaining pages are being converted one at a time — `docs/I18N_INVENTORY.md` is the work list, and Known limitations has the details
+
+### Settings organization
+- The settings page is now **six collapsible groups** instead of seven stacked cards: Current connection, Routers, Automation, SSH subscriptions, Backup & migration, App
+- Each group header shows a one-line summary, so a collapsed group still tells you its state (which router, which backend, which language)
+- Defaults are derived from the config: the connection group opens while the address or secret is missing, SSH opens while no password is set, Routers opens while there is only one; everything else starts collapsed
+- Your choice is remembered for the session, and collapsed groups are dropped from the tab order and the accessibility tree — the headers are real buttons with `aria-expanded`
+
+### Changes in v1.4.0
+- **Strategy group selection.** Failover, the notification and the widget used to operate on `GLOBAL` — a group that carries no traffic — so self-healing reported success while nothing changed, and both surfaces showed a node that was not in use. Group choice now goes through one shared algorithm (`core/GroupPicker.kt`) that skips `GLOBAL`; the notification, the failover guard, the tile and the widget all call it
+- **Config restore after restart.** `__ocInitConfig` had never taken effect since M1, so the app came up empty and re-read the config from storage. It is injected again, with the page-side race fixed
+- **Dashboard Secret handling.** The secret no longer lands in localStorage, is no longer returned to the settings form, and is no longer written to the debug log in shared storage
+- **`dataSync` crash on Android 15+.** A `dataSync` foreground service may only run for six accumulated hours per day; the system calls `onTimeout()` when that budget runs out, and the default implementation is empty, which takes the process down. Both overloads now call `stopSelf()`
+- **Latency test for node names containing spaces.** `URLEncoder` encodes a space as `+`, which mihomo reads as a literal plus, so every node whose name had a space returned 404. The Kotlin client and the page both use `%20` now
+- **The History tab is gone.** The bottom navigation is down to four tabs, and `?view=history` (plus the native debug entry point) now redirects to the status page. The page and its SQLite layer are still in the tree and the foreground service still samples every 60 seconds, but nothing displays the result — see Known limitations
 
 ---
 
@@ -124,7 +144,7 @@ On first launch you get a three-step guide:
 2. **Address and secret** — the two inputs are highlighted, and the guide spells out where the secret lives
 3. **Connectivity test** — probes the API and reports the mihomo version, or why it failed
 
-You can replay it any time from **Settings → Help → 重新查看引导** (Replay guide).
+You can replay it any time from **Settings → App → 重新查看引导** (Replay guide).
 
 ### 1. Mihomo API address and secret
 
@@ -141,7 +161,7 @@ Only needed for subscription management:
 - Port: `22`
 - Password: your router's root password
 
-Without SSH you still get proxies, status, and history.
+Without SSH you still get proxies and status.
 
 ### 3. More routers
 
@@ -200,34 +220,57 @@ app/src/main/
 │   ├── SecureStore.kt       Keystore-encrypted storage (RouterProfile)
 │   ├── CrashApp.kt          Crash log to disk
 │   ├── core/                ProxyProvider / MihomoProvider / MihomoClient
-│   │                        AppConfigStore / ConfigCipher
+│   │                        AppConfigStore / ConfigCipher / GroupPicker
 │   ├── history/             SQLite database, recorder, queries
 │   ├── notify/              Foreground monitor service, notification, failover guard
 │   ├── tile/                Quick Settings tile
 │   └── widget/              Home-screen widget
 └── assets/web/
     ├── index.html
-    ├── app.js               Routing, API/bridge, SSH bridge
+    ├── app.js               Routing, API/bridge, SSH bridge, theme + language
+    ├── i18n.js              zh-CN / en dictionary, t(), oc:langchange
     ├── onboarding.js        Three-step first-run guide
     ├── page-proxy.js        Proxies
     ├── page-net.js          Status (connections / rules / logs / traffic)
     ├── page-sub.js          Subscriptions
-    ├── page-history.js      Traffic history
+    ├── page-history.js      Traffic history (retired, no longer loaded)
     ├── page-settings.js     Settings + routers
-    └── style.css
+    └── style.css            Design tokens, three themes, four button styles
+
+docs/                        Engineering notes (Chinese)
+├── PLAN.md                  Next steps after v1.3.0
+├── RESEARCH.md              Technical research
+├── UI_RESEARCH.md           UI-library and design-system research, token architecture
+├── VISUAL.md                The 29 design tokens
+├── DESIGN.md                Interaction audit, three directions, what was cut
+├── SETTINGS_UX.md           The six collapsible settings groups
+├── THEME.md                 Theme and button-style system, contrast maths
+├── I18N_INVENTORY.md        The 381 strings still to translate, per file and priority
+├── CODE_REVIEW.md           Review findings: 1 P0, 4 P1, 8 P2, 6 P3
+├── POSTMORTEM.md            Retrospective on four recurring failures
+├── CREATIVE.md              Feature ideas
+├── RELEASE_PLAN.md          The v1.4.0 release plan
+├── TEST_REPORT.md           Real-device verification
+├── images/                  The screenshots above
+└── releases/                Release notes (v1.1.0 … v1.3.0)
 ```
 
 ---
 
 ## Known limitations
 
-- **The UI is in Chinese.** Strings are not localized yet; this README and the release notes are the English entry point.
-- **A plaintext mirror of the active config still lands in WebView localStorage.** Native storage is Keystore-encrypted, and API calls go through the bridge, but `listProfiles` still returns the secret to the settings form, and saving writes `oc_cfg_v1` (host, secret, SSH password) to localStorage. Removing that needs a native-side form or masked fields.
+- **Translation is still in progress.** The zh-CN / en pack holds 376 keys per language, but the pages are only partly wired to it. The navigation, the top bar, the three-step guide and subscriptions are done; the remaining pages are converted one at a time and currently render a mix of Chinese and English. Because the work is page-by-page, an exact count goes stale within minutes — `docs/I18N_INVENTORY.md` lists all 381 strings, per file, with a priority each.
+- **The notification and the home-screen widget do not follow the in-app language.** Their strings live in Kotlin (`NodeMonitorService`, `NodeNotification`, `NodeWidgetProvider`, the tile) and `strings.xml` holds only the app name, so they stay Chinese whatever the setting says.
+- **81 inline hardcoded colours in the page scripts ignore the theme** (`page-net.js` 53, `page-sub.js` 17, `page-proxy.js` 9, and one each in `page-history.js` and `page-settings.js` — almost all inside `style="..."`). The traffic chart grid, the log panel, the download / upload colours and the settings "current router" tint look identical in all three themes. Fixing it means replacing those 81 with `var(--…)`.
+- **`text-autospace` is ignored below Chrome 140.** The UI leans on it for automatic spacing between Chinese and Latin text; on older WebViews the two simply sit next to each other. It is a progressive enhancement — nothing breaks, the typography is just tighter.
+- **The Dashboard Secret is much better protected, not fully protected.** It no longer lands in localStorage (`oc_cfg_v1` now stores only `host`, `port`, `sshUser`, `sshPort`), the settings form receives `hasSecret` / `hasSshPassword` flags instead of the value, and the debug log in shared storage no longer prints it. Three residuals are by design: the page keeps the full config in memory for the session, the WebSocket URL still carries `token=`, and the `fetch` fallback still sends `Authorization: Bearer` straight to port 9090. Removing those needs a native-side form.
+- **The dark theme's contrast was not measured on a device.** Its accent still comes from the native DynamicColors injection, which a headless browser cannot reproduce, so the 16 dark-theme checks were computed against the default accent rather than your wallpaper colour. `AMOLED` and `Soft` override the accent themselves, so their numbers are what you actually see.
+- **The new settings grouping has not had its real-device pass yet.** It is implemented and checked at the unit level, but the device verification is still outstanding.
 - **Import only accepts pasted JSON text.** The bridge command for importing from a file path exists, but there is no file picker yet.
 - **Export files live in the app's external private directory**; some file managers need extra permission to reach `Android/data`. Copying the JSON text and pasting it on the new phone is the more portable path.
 - **The onboarding overlay still covers the inputs on step 2** — tap "去设置页" or dismiss the guide before typing.
 - **Tile long-press is unsupported** (`TileService` has no long-click callback), and **the widget does not poll** — tap refresh to update it.
-- **History over-counts the first batch after an app restart** (the in-memory delta map starts empty, so cumulative counters are counted as new), and sampling stops when the monitor service is stopped.
+- **The history recorder still runs with nothing to show for it.** The tab is gone, but `history/` and the 60-second sampler inside the foreground service are untouched, so the database keeps filling with data no screen displays. The recorder is also known to be inaccurate: it over-counts the first batch after an app restart (the in-memory delta map starts empty, so cumulative counters count as new), sampling stops when the monitor service stops, and a 12-hour real-device run captured 1.3% of the expected samples and 0.026% of total traffic. It is kept only so the page can be restored.
 - **SSH host key is not verified** (`StrictHostKeyChecking=no`). Fine on a trusted LAN; evaluate before using across networks.
 - **No SSH connection reuse** — every command opens a new session.
 - **Only the mihomo backend is implemented**; sing-box and AdGuard are reserved and disabled in the selector.
@@ -244,6 +287,7 @@ app/src/main/
 - `Dashboard Secret` is as sensitive as a password: whoever holds it can switch nodes, read your connection log (including visited domains), and change config.
 - The 9090 API is plain HTTP. The secret travels in the `Authorization` header in cleartext, so this app is meant for a LAN you trust. Port 9090 is open to the LAN by default — if untrusted devices share your network, change the port or add firewall rules.
 - Config at rest is encrypted with the Android Keystore (AES-GCM, one key per device) and stored per router. There is **no** cloud account and nothing is uploaded anywhere.
+- The secret is no longer written to localStorage or to the debug log in shared storage. The WebView still holds it in memory for the session — see Known limitations.
 - Exported config files are encrypted with your password (PBKDF2 + AES-GCM) and contain no plaintext secrets; the password is not stored anywhere.
 - Never commit your `Dashboard Secret` or SSH password.
 
@@ -275,7 +319,7 @@ bash tools/build-check.sh
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Current milestone: **M4 polish** shipped as v1.3.0; next up are accessibility labels and the sing-box / AdGuard backends.
+See [ROADMAP.md](ROADMAP.md) (last updated for v1.3.0) and [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md) for the v1.4.0 plan. This build is **v1.4.0**: three themes and four button styles, the localization groundwork, the six-group settings page, the history tab's removal, and the strategy-group / config-restore / secret-handling / `dataSync`-crash fixes. Next up: the rest of the translation pass, dropping the backend-type selector, accessibility labels, and the sing-box / AdGuard backends.
 
 ---
 
