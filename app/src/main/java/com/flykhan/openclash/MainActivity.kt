@@ -594,6 +594,10 @@ class MainActivity : AppCompatActivity() {
             }
             "setActive" -> {
                 AppConfigStore.setActive(this, req.optString("id"))
+                // 用户手动切的路由器 → 进 30 分钟保护期，自动选路这段时间不动。
+                // 自动选路自己切的时候走的是 AppConfigStore.setActive，不经过这里，
+                // 所以不会把保护期刷新掉。
+                com.flykhan.openclash.core.AutoRoutePrefs.noteManualSwitch(this)
                 return replyOk()
             }
             "toggleFavorite" -> {
@@ -656,6 +660,38 @@ class MainActivity : AppCompatActivity() {
                     .put("running", com.flykhan.openclash.notify.NodeMonitorService.isRunning)
                     .put("favorites", p?.favorites?.count { it.isNotBlank() } ?: 0)
                     .put("active", p?.displayName() ?: ""))
+            }
+            /* ---------- 自动选择路由器（M5 F1） ---------- */
+
+            /**
+             * 开关「自动选择路由器」。
+             *
+             * 和故障自愈一样：偏好一定落盘，服务在跑才立刻生效。自动选路挂在
+             * 常驻通知服务的轮询里（`startAutoRoute()`），服务没跑时开关只是存下来。
+             */
+            "setAutoRoute" -> {
+                val enabled = req.optBoolean("enabled", false)
+                com.flykhan.openclash.core.AutoRoutePrefs.setEnabled(this, enabled)
+                val running = com.flykhan.openclash.notify.NodeMonitorService.isRunning
+                return replyOk(JSONObject().put("enabled", enabled).put("running", running))
+            }
+
+            /**
+             * 设置页渲染开关状态用。
+             *
+             * `protectedUntil` 是手动保护期的截止时刻（epoch 毫秒，已过期就是过去时间）。
+             * 前端拿它显示「N 分钟内不会自动切」，不自己再算 30 分钟 ——
+             * 窗口长度只该有一个来源（`AutoRoutePrefs.MANUAL_PROTECT_MS`）。
+             */
+            "getAutoRouteStatus" -> {
+                val manualAt = com.flykhan.openclash.core.AutoRoutePrefs.manualSwitchAt(this)
+                return replyOk(JSONObject()
+                    .put("enabled", com.flykhan.openclash.core.AutoRoutePrefs.isEnabled(this))
+                    .put("running", com.flykhan.openclash.notify.NodeMonitorService.isRunning)
+                    .put(
+                        "protectedUntil",
+                        manualAt + com.flykhan.openclash.core.AutoRoutePrefs.MANUAL_PROTECT_MS
+                    ))
             }
             /* ---------- Provider 抽象（多后端） ---------- */
 

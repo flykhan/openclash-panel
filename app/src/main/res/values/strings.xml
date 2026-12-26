@@ -31,6 +31,9 @@
     <string name="notif_auto_switch_gave_up">自动切换已放弃</string>
     <string name="notif_failover_gave_up">节点 %1$s 不可用，备用节点也不可用，请手动切换</string>
 
+    <!-- 自动选路（M5 F1）：%1$s 原来那台，%2$s 切过去的那台 -->
+    <string name="notif_router_switch">路由器「%1$s」连不上，已切到「%2$s」</string>
+
     <!-- dataSync 前台服务累计到系统时限（Android 15+ 为 6 小时）被收走时的提示 -->
     <string name="notif_timeout">后台服务已达系统时限，自动停止</string>
 

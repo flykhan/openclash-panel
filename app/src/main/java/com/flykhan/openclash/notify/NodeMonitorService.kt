@@ -1,15 +1,22 @@
 package com.flykhan.openclash.notify
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import com.flykhan.openclash.R
 import com.flykhan.openclash.core.AppConfigStore
+import com.flykhan.openclash.core.AutoRoutePrefs
+import com.flykhan.openclash.core.RouterProber
 import com.flykhan.openclash.widget.WidgetRefresher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +51,20 @@ class NodeMonitorService : Service() {
 
         /** 自愈提示在通知里停留多久，过期后恢复成正常的「当前节点」显示 */
         private const val NOTICE_TTL_MS = 24L * 60 * 60 * 1000
+
+        /** 自动选路的轮询周期：平时 5 分钟探一次 */
+        private const val POLL_INTERVAL_MS = 5L * 60 * 1000
+
+        /** 网络变化后等一会儿再探：刚连上 WiFi 时 IP 还没配好，立刻探必失败 */
+        private const val NETWORK_SETTLE_MS = 3_000L
+
+        /** 两次探测的最小间隔，给「网络变化」和「轮询」去重 */
+        private const val MIN_PROBE_GAP_MS = 20_000L
+
+        /** 连续几次探测不可达才真的切（一次失败可能是路由器在重启） */
+        private const val REQUIRED_CONSECUTIVE_FAILURES = 2
+
+        private const val TAG = "OCAutoRoute"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -70,6 +91,33 @@ class NodeMonitorService : Service() {
 
     /** 流量历史采样任务 */
     private var historyJob: Job? = null
+
+    /** 自动选路（M5 F1）的轮询任务；开关关闭时为 null */
+    private var autoRouteJob: Job? = null
+
+    /**
+     * 网络变化回调。只用来「立即探一次」，不做业务。
+     *
+     * 为什么用 `registerDefaultNetworkCallback` 而不是监听 WiFi 广播：
+     * 前者零权限（`ACCESS_NETWORK_STATE` 已声明），后者在 Android 8+ 必须
+     * 运行时注册且 App 死了就收不到。默认网络变了（换 WiFi、切流量、插网线）
+     * 正是「该重新探测哪台路由器可达」的时刻。
+     *
+     * `@Volatile`：写它的是 `startAutoRoute()`（IO 协程），读它的是 `onDestroy()`（主线程）。
+     */
+    @Volatile
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /**
+     * 当前路由器连续「不可达」的探测次数。
+     *
+     * 只在**连续 2 次**都不可达时才切：路由器重启、AP 漫游、WiFi 刚连上还没
+     * 拿到 IP，都会造成单次探测失败。一次就切会在用户面前来回跳。
+     */
+    private var autoRouteFailures = 0
+
+    /** 上一次跑探测的时刻，用来给「网络变化」和「5 分钟轮询」去重 */
+    private var lastAutoRouteProbeAt = 0L
 
     /** 节点故障自愈守卫；开关关闭时为 null */
     private var guard: FailoverGuard? = null
@@ -161,6 +209,7 @@ class NodeMonitorService : Service() {
             observeTraffic()
             startHistorySampling()
             applyFailover(FailoverPrefs.isEnabled(this@NodeMonitorService))
+            startAutoRoute()
         }
         return START_STICKY
     }
@@ -262,6 +311,164 @@ class NodeMonitorService : Service() {
         }
     }
 
+    /* ---------------- 自动选择路由器（M5 F1） ---------------- */
+
+    /**
+     * 启动自动选路：挂网络变化监听 + 起 5 分钟轮询。
+     *
+     * **为什么挂在常驻通知服务里而不是新起一个服务**：`dataSync` 前台服务有
+     * 6 小时硬上限，v1.4.0 刚为这个崩过一次；再叠一个服务只是把同一个上限
+     * 撞两次。这里的轮询跟着服务生死，服务被 `onTimeout` 收走时它也一起停。
+     */
+    private fun startAutoRoute() {
+        observeNetworkChanges()
+        if (autoRouteJob?.isActive == true) return
+        autoRouteJob = scope.launch {
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                try {
+                    maybeAutoRoute(trigger = "poll")
+                } catch (t: Throwable) {
+                    // 探测失败不能把前台服务带走：轮询死掉等于功能静默失效
+                    Log.w(TAG, "auto-route poll failed", t)
+                }
+                kotlinx.coroutines.delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * 注册默认网络变化回调。网络一变就**立即**探一次，不用等下一个 5 分钟。
+     *
+     * `registerDefaultNetworkCallback` 零权限（只需要已声明的
+     * `ACCESS_NETWORK_STATE`），回调跑在系统的 binder 线程上，所以这里只做
+     * `scope.launch`，不碰 UI。
+     *
+     * 去重：注册瞬间系统会立刻回调一次 `onAvailable`，而轮询也可能刚跑过。
+     * 两次探测间隔不足 [MIN_PROBE_GAP_MS] 就跳过，否则「切 WiFi」会连着探两遍，
+     * 其中一遍很可能撞上「IP 还没配好」的窗口。
+     */
+    private fun observeNetworkChanges() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    kotlinx.coroutines.delay(NETWORK_SETTLE_MS)
+                    maybeAutoRoute(trigger = "network")
+                }
+            }
+
+            override fun onLost(network: Network) {
+                // 断网时探测必然全失败，探了也是白探；等 onAvailable 再说
+                Log.i(TAG, "network lost, skip auto-route probe")
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }.onFailure {
+            Log.w(TAG, "registerDefaultNetworkCallback failed", it)
+        }
+    }
+
+    /**
+     * 自动选路的一次判定。
+     *
+     * ```
+     * 只有 1 台路由器           → 不动（没有「另一台」可切）
+     * 当前激活的那台可达         → 不动（哪怕别的也可达）
+     * 当前不可达 + 恰好一台可达   → 切过去 + 通知 + 刷小组件
+     * 当前不可达 + 多台可达       → **不切**（可达性分不出该用哪台）
+     * 当前不可达 + 全不可达       → 不动，只记日志
+     * ```
+     *
+     * 切之前还要过 [AutoRoutePrefs.canAutoSwitch] 的两个窗口（手动保护 30 分钟、
+     * 自动间隔 10 分钟）。
+     *
+     * 和故障自愈守卫的协调：守卫自己在 `tick()` 里比对 `profile.id`，发现激活
+     * 路由器变了就 `resetBaseline()`（FailoverGuard.kt:174-178）。所以这里
+     * **不需要**先 `guard.stop()` 再 `start()` —— 那是多余的一次性动作，而且
+     * 停/起之间守卫会丢掉已经积累的失败计数。两个自动切换器改的是不同东西
+     * （守卫改节点，这里改路由器），串行跑在同一个 scope 里，不会互相看到
+     * 中间状态。
+     */
+    private suspend fun maybeAutoRoute(trigger: String) {
+        if (!AutoRoutePrefs.isEnabled(this)) return
+        val profiles = runCatching { AppConfigStore.listProfiles(this) }.getOrDefault(emptyList())
+        // 只有 1 台路由器：功能完全不动作 —— 这是正确行为，不是 bug
+        if (profiles.size < 2) return
+
+        // 去重：网络变化和轮询挨得太近时只探一次
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRouteProbeAt < MIN_PROBE_GAP_MS) return
+        lastAutoRouteProbeAt = now
+
+        val outcome = RouterProber.pick(this)
+        val active = outcome.active
+        if (active == null) return
+
+        val activeResult = outcome.results.firstOrNull { it.routerId == active.id }
+        if (activeResult?.reachable == true) {
+            // 当前这台答话：失败计数清零，什么都不做
+            if (autoRouteFailures != 0) Log.i(TAG, "auto-route: ${active.displayName()} reachable again")
+            autoRouteFailures = 0
+            return
+        }
+
+        autoRouteFailures++
+        if (autoRouteFailures < REQUIRED_CONSECUTIVE_FAILURES) {
+            Log.i(
+                TAG,
+                "auto-route: ${active.displayName()} unreachable " +
+                    "($autoRouteFailures/$REQUIRED_CONSECUTIVE_FAILURES), wait for next probe"
+            )
+            return
+        }
+
+        val pick = outcome.pick
+        if (pick == null) {
+            val reachableOthers = outcome.results.count { it.reachable && it.routerId != active.id }
+            if (reachableOthers > 1) {
+                // 多台都可达：可达性分不出该用哪台，切就是瞎猜。
+                // 保持现状，别在两台之间来回跳。
+                Log.i(TAG, "auto-route: ${active.displayName()} down but $reachableOthers others reachable -> hold")
+            } else {
+                Log.i(TAG, "auto-route: all routers unreachable -> hold")
+            }
+            autoRouteFailures = 0
+            return
+        }
+
+        if (!AutoRoutePrefs.canAutoSwitch(this)) {
+            Log.i(TAG, "auto-route: ${pick.reason}, but cooldown/protection active -> hold")
+            autoRouteFailures = 0
+            return
+        }
+
+        val fromName = pick.from?.displayName() ?: ""
+        val ok = runCatching { AppConfigStore.setActive(this, pick.to.id) }.isSuccess
+        if (!ok) {
+            Log.w(TAG, "auto-route: setActive failed, keep ${pick.from?.displayName()}")
+            autoRouteFailures = 0
+            return
+        }
+
+        // 记冷却起点。注意**不能**调 noteManualSwitch —— 那是给用户的手动操作留的
+        // 30 分钟保护，自动切换调它等于自己把防抖关掉。
+        AutoRoutePrefs.noteAutoSwitch(this)
+        autoRouteFailures = 0
+        Log.i(TAG, "auto-route: switched ${pick.from?.displayName()} -> ${pick.to.displayName()} ($trigger)")
+
+        currentNode = NodeNotification.currentNode(this)
+        extraText = getString(R.string.notif_auto_switched, fromName, pick.to.displayName())
+        failoverMessage = getString(R.string.notif_router_switch, fromName, pick.to.displayName())
+        failoverAt = System.currentTimeMillis()
+        pushNotification()
+        // 小组件必须跟着刷：不刷的话它最长 30 分钟（轮询周期）还显示旧路由器的节点，
+        // 而 NodeWidgetProvider 会把未选中的旧节点高亮成当前节点。
+        WidgetRefresher.refreshAll(this)
+    }
+
     /** 组通知并刷新；首次调用必须走 startForeground */
     private fun pushNotification() {
         val status = NodeStatus(
@@ -330,6 +537,15 @@ class NodeMonitorService : Service() {
     override fun onDestroy() {
         guard?.stop()
         guard = null
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                    ?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+        autoRouteJob?.cancel()
+        autoRouteJob = null
         trafficJob?.cancel()
         actionJob?.cancel()
         initJob?.cancel()

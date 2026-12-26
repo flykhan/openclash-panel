@@ -27,6 +27,9 @@
     <string name="notif_auto_switch_gave_up">Auto-switch gave up</string>
     <string name="notif_failover_gave_up">%1$s unavailable and no backup works. Switch manually.</string>
 
+    <!-- Auto route (M5 F1): %1$s is the router we left, %2$s the one we moved to -->
+    <string name="notif_router_switch">Router %1$s is unreachable — switched to %2$s</string>
+
     <string name="notif_timeout">Background service hit its time limit and stopped</string>
 
     <string name="action_switch">Switch</string>

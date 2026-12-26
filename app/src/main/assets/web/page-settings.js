@@ -67,6 +67,11 @@
     failoverEnabled: false,
     failoverRunning: false,
     failoverFavorites: -1,
+    // 自动选路开关（M5 F1）。和故障自愈同组：都跑在常驻通知服务里。
+    autoRouteLoaded: false,
+    autoRouteEnabled: false,
+    autoRouteRunning: false,
+    autoRouteProtectedUntil: 0,
     // 6 个折叠分组的展开/收起状态，key 是 data-group 的值。
     //
     // 为什么放模块作用域：和上面的 exportOpen 同一个理由 —— OCApp.reload() 会
@@ -149,6 +154,43 @@
     refreshGroupSummaries();
   }
 
+  // 自动选路的说明文字。和 failoverHint() 一样分情况说清楚「为什么现在还不动」，
+  // 而不是只给一个开关。
+  //
+  // 文案走 tf()（缺 key 时用中文兜底），和本轮其他页面同一套约定：
+  // 新增 key 只改 i18n.js，不用回来改这里。
+  function autoRouteHint() {
+    if (!ui.autoRouteLoaded) return tf('settings.autoRouteLoading', '正在读取状态…');
+    if (!ui.autoRouteRunning) {
+      return tf(
+        'settings.autoRouteSavedHint',
+        '已保存。开启下面的「常驻通知」后才会生效 —— 自动选路跑在常驻通知服务里。'
+      );
+    }
+    if (ui.autoRouteEnabled) {
+      if (ui.autoRouteProtectedUntil > Date.now()) {
+        return tf(
+          'settings.autoRouteProtected',
+          '已开启。你刚手动切过路由器，30 分钟内不会自动切回来。'
+        );
+      }
+      return tf(
+        'settings.autoRouteOn',
+        '已开启：每 5 分钟探测一次，当前路由器连不上且恰好另一台可达时自动切过去。'
+      );
+    }
+    return tf('settings.autoRouteOff', '已关闭：路由器连不上时不会自动切，需要手动切换。');
+  }
+
+  // 只改 DOM 不整页重绘
+  function updateAutoRouteUi() {
+    const box = document.querySelector('#f-autoroute');
+    if (box) box.checked = !!ui.autoRouteEnabled;
+    const hint = document.querySelector('#autoroute-hint');
+    if (hint) hint.textContent = autoRouteHint();
+    refreshGroupSummaries();
+  }
+
   /* ══════════════════════════════════════════════════════════════════
      折叠分组
 
@@ -195,9 +237,16 @@
     }
     if (key === 'automation') {
       if (!ui.failoverLoaded) return t('settings.failoverLoading');
-      return ui.failoverEnabled
+      // 自愈 + 自动选路两个开关都在这组里，摘要要都覆盖到。
+      // 只写「自动切换」会让用户以为这组的自动化只有关了的那一个。
+      const fo = ui.failoverEnabled
         ? tf('settings.summaryFailoverOn', '自动切换已开启')
         : tf('settings.summaryFailoverOff', '自动切换已关闭');
+      if (!ui.autoRouteLoaded) return fo;
+      const ar = ui.autoRouteEnabled
+        ? tf('settings.summaryAutoRouteOn', '自动选路已开启')
+        : tf('settings.summaryAutoRouteOff', '自动选路已关闭');
+      return fo + ' · ' + ar;
     }
     if (key === 'ssh') {
       const user = c.sshUser || 'root';
@@ -335,16 +384,18 @@
           ${ui.lastExportPath ? '<div class="hint">' + t('settings.exportedFile') + ' <code>' + window.OCApp.esc(ui.lastExportPath) + '</code></div>' : ''}
 
           <div style="display:${ui.exportOpen ? 'block' : 'none'};margin-top:12px">
-            <label>${t('settings.exportPassword')}</label>
+            <!-- label 必须用 for 指到控件：原来只写了一个 <label> 挨着 <input>，
+                 两者没有关联，读屏读到的输入框是「编辑框」而不是「导出密码」。 -->
+            <label for="f-export-pass">${t('settings.exportPassword')}</label>
             <input id="f-export-pass" type="password" placeholder="${t('settings.exportPasswordPh')}" value="${window.OCApp.esc(ui.exportPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
             <div class="hint" style="margin-top:6px">${t('settings.exportPasswordHint')}</div>
             <button class="btn" data-act="do-export" style="margin-top:8px">${t('settings.generateFile')}</button>
           </div>
 
           <div style="display:${ui.importOpen ? 'block' : 'none'};margin-top:12px">
-            <label>${t('settings.importJson')}</label>
+            <label for="f-import-json">${t('settings.importJson')}</label>
             <textarea id="f-import-json" placeholder="${t('settings.importJsonPh')}" style="min-height:130px;resize:vertical;font-family:monospace;font-size:12px;line-height:1.5">${window.OCApp.esc(ui.importText)}</textarea>
-            <label>${t('settings.importPassword')}</label>
+            <label for="f-import-pass">${t('settings.importPassword')}</label>
             <input id="f-import-pass" type="password" placeholder="${t('settings.importPasswordPh')}" value="${window.OCApp.esc(ui.importPassword)}" autocapitalize="none" autocorrect="off" spellcheck="false">
             <button class="btn" data-act="do-import" style="margin-top:8px">${t('common.import')}</button>
           </div>
@@ -355,18 +406,31 @@
       const failoverBody = `
           <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.failoverTitle')}</div>
           <div class="hint" style="margin-top:4px">${t('settings.failoverHint')}</div>
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:15px">
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:15px;min-height:44px">
             <span>${t('settings.failoverToggle')}</span>
             <input id="f-failover" type="checkbox" style="width:22px;height:22px;flex-shrink:0"${ui.failoverEnabled ? ' checked' : ''}${ui.failoverFavorites === 0 ? ' disabled' : ''}>
           </label>
           <div class="hint" id="failover-hint" style="margin-top:8px">${window.OCApp.esc(failoverHint())}</div>
       `;
 
+      // 「自动化」组里的自动选路小节（M5 F1）。和故障自愈并排：两者都依赖
+      // 常驻通知服务，而且用户心智里是同一件事 —— 「让 App 自己处理」。
+      const autoRouteBody = `
+          <div style="font-weight:600;font-size:var(--fs-base);margin-top:var(--space-5)">${tf('settings.autoRouteTitle', '自动选择路由器')}</div>
+          <div class="hint" style="margin-top:4px">${tf('settings.autoRouteHint', '当前路由器连不上时，自动切到另一台可达的。')}</div>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;font-size:15px;min-height:44px">
+            <span>${tf('settings.autoRouteToggle', '自动选择路由器')}</span>
+            <input id="f-autoroute" type="checkbox" style="width:22px;height:22px;flex-shrink:0"${ui.autoRouteEnabled ? ' checked' : ''}>
+          </label>
+          <div class="hint" id="autoroute-hint" style="margin-top:8px">${window.OCApp.esc(autoRouteHint())}</div>
+      `;
+
       // 「App 设置」组里的语言小节。语言是 App 级偏好，不指向任何路由器。
       const curLang = window.OCApp.currentLang ? window.OCApp.currentLang() : 'zh-CN';
       const langBody = `
           <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.language')}</div>
-          <select id="f-lang" style="width:100%;margin-top:8px;padding:12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:15px">
+          <!-- 上面那行是 div 标题不是 <label>，select 需要自己的可读名称 -->
+          <select id="f-lang" aria-label="${t('settings.language')}" style="width:100%;margin-top:8px;padding:12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:15px">
             <option value="zh-CN"${curLang === 'zh-CN' ? ' selected' : ''}>简体中文</option>
             <option value="en"${curLang === 'en' ? ' selected' : ''}>English</option>
           </select>
@@ -392,19 +456,30 @@
         ['soft', t('settings.btnSoft')],
         ['ghost', t('settings.btnGhost')],
       ];
-      function segRow(attr, opts, cur) {
-        return '<div class="seg">' + opts.map(function (o) {
-          return '<button type="button" ' + attr + '="' + o[0] + '"' +
-            (o[0] === cur ? ' class="on"' : '') + '>' + o[1] + '</button>';
+      // 分段选择器在语义上是「单选组」：role="radiogroup" + role="radio" +
+      // aria-checked，读屏才会说「3 选 1，已选中」，而不是把三个按钮读成
+      // 三个互不相干的按钮。labelId 是组名的 id（见下面的 appearanceBody）。
+      //
+      // 漫游 tabindex：只有选中项在 Tab 序列里，组内靠方向键移动 ——
+      // 这是 WAI-ARIA radio 的标准模式，键位在 bindSeg() 里绑。
+      function segRow(attr, opts, cur, labelId) {
+        return '<div class="seg" role="radiogroup" aria-labelledby="' + labelId + '">' + opts.map(function (o) {
+          const on = o[0] === cur;
+          return '<button type="button" role="radio" ' + attr + '="' + o[0] + '"'
+            + ' aria-checked="' + (on ? 'true' : 'false') + '"'
+            + ' tabindex="' + (on ? '0' : '-1') + '"'
+            + (on ? ' class="on"' : '') + '>' + o[1] + '</button>';
         }).join('') + '</div>';
       }
       const appearanceBody = `
           <div style="font-weight:600;font-size:var(--fs-base)">${t('settings.appearanceTitle')}</div>
           <div class="hint" style="margin-top:4px">${t('settings.appearanceHint')}</div>
-          <label>${t('settings.theme')}</label>
-          ${segRow('data-theme-opt', THEME_OPTS, curTheme)}
-          <label>${t('settings.btnStyle')}</label>
-          ${segRow('data-btn-style-opt', BTN_OPTS, curBtnStyle)}
+          <!-- 这两行不是 <label>：label 只能关联一个 labelable 元素，
+               而分段选择器是一组按钮。用 id + aria-labelledby 当组名。 -->
+          <span class="field-label" id="lbl-theme">${t('settings.theme')}</span>
+          ${segRow('data-theme-opt', THEME_OPTS, curTheme, 'lbl-theme')}
+          <span class="field-label" id="lbl-btn-style">${t('settings.btnStyle')}</span>
+          ${segRow('data-btn-style-opt', BTN_OPTS, curBtnStyle, 'lbl-btn-style')}
       `;
 
       // 诊断小包（「一键诊断包」，docs/CREATIVE.md 第 3 条）。
@@ -420,7 +495,8 @@
           <div class="hint" style="margin-top:4px">${tf('settings.diagHint', '一键生成脱敏报告：版本 / 设备 / 网络 / 配置形态 / 连通性 / 近期日志。密钥、完整 IP、SSID 原文都会被过滤，可直接贴到 issue。')}</div>
           <button class="btn ghost" data-act="diagnostics" style="margin-top:8px"${ui.diagBusy ? ' disabled' : ''}>${tf('settings.diagGenerate', '生成诊断报告')}</button>
           <div id="diag-result" style="display:${ui.diagOpen ? 'block' : 'none'};margin-top:10px">
-            <textarea readonly id="diag-text" style="width:100%;height:200px;font-family:monospace;font-size:12px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px">${window.OCApp.esc(ui.diagText)}</textarea>
+            <textarea readonly id="diag-text" aria-label="${window.OCApp.esc(tf('settings.diagTitle', '诊断报告'))}"
+              style="width:100%;height:200px;font-family:monospace;font-size:12px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px">${window.OCApp.esc(ui.diagText)}</textarea>
             <div style="display:flex;gap:8px;margin-top:8px">
               <button class="btn" data-act="diag-copy">${tf('settings.diagCopy', '复制')}</button>
               <button class="btn ghost" data-act="diag-close">${tf('settings.diagClose', '关闭')}</button>
@@ -455,19 +531,19 @@
           ${groupHead('connection', tf('settings.groupConnection', '当前连接'))}
           <div class="group-body" id="${GROUP_PANEL_ID.connection}">
             <div class="group-inner">
-            <label>${t('settings.backendType')}</label>
+            <label for="f-backend">${t('settings.backendType')}</label>
             <select id="f-backend" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--card2);color:var(--text);font-size:15px">
               <option value="mihomo">${t('settings.backendMihomo')}</option>
               <option value="singbox" disabled>${t('settings.backendSingbox')}</option>
               <option value="adguard" disabled>${t('settings.backendAdguard')}</option>
             </select>
-            <label>${t('settings.routerName')}</label>
+            <label for="f-name">${t('settings.routerName')}</label>
             <input id="f-name" placeholder="${t('settings.routerNamePh')}" value="">
-            <label>${t('settings.apiAddress')}</label>
+            <label for="f-host">${t('settings.apiAddress')}</label>
             <input id="f-host" placeholder="192.168.1.1" value="${window.OCApp.esc(c.host || '')}" inputmode="url" autocapitalize="none" spellcheck="false">
-            <label>${t('common.port')}</label>
+            <label for="f-port">${t('common.port')}</label>
             <input id="f-port" placeholder="9090" value="${window.OCApp.esc(c.port || '9090')}" inputmode="numeric">
-            <label>Dashboard Secret</label>
+            <label for="f-secret">Dashboard Secret</label>
             <input id="f-secret" placeholder="${secretSaved ? PH_SAVED() : PH_SECRET()}" value="" autocapitalize="none" autocorrect="off" spellcheck="false">
             <div class="group-actions">
               <button class="btn" data-act="save">${t('settings.saveToCurrent')}</button>
@@ -494,6 +570,7 @@
           <div class="group-body" id="${GROUP_PANEL_ID.automation}">
             <div class="group-inner">
               ${failoverBody}
+              ${autoRouteBody}
               <div style="font-weight:600;font-size:var(--fs-base);margin-top:var(--space-5)">${t('settings.persistentNotif')}</div>
               <div class="hint" style="margin-top:4px">${t('settings.notifHint')}</div>
               <div class="group-actions">
@@ -510,11 +587,11 @@
           <div class="group-body" id="${GROUP_PANEL_ID.ssh}">
             <div class="group-inner">
               <div class="hint" style="margin-top:0">${t('settings.sshHint')}</div>
-              <label>${t('settings.username')}</label>
+              <label for="f-sshuser">${t('settings.username')}</label>
               <input id="f-sshuser" placeholder="root" value="${window.OCApp.esc(c.sshUser || 'root')}" autocapitalize="none">
-              <label>${t('common.port')}</label>
+              <label for="f-sshport">${t('common.port')}</label>
               <input id="f-sshport" placeholder="22" value="${window.OCApp.esc(c.sshPort || '22')}" inputmode="numeric">
-              <label>${t('settings.password')}</label>
+              <label for="f-sshpass">${t('settings.password')}</label>
               <input id="f-sshpass" type="password" placeholder="${sshPassSaved ? PH_SAVED() : PH_SSH_PASS()}" value="" autocapitalize="none" autocomplete="off">
             </div>
           </div>
@@ -536,7 +613,10 @@
           <div class="group-body" id="${GROUP_PANEL_ID.app}">
             <div class="group-inner">
               ${langBody}
-              <label>${t('settings.replayOnboarding')}</label>
+              <!-- 这行原来也是 <label>，但它下面没有控件（是个按钮）：
+                   label 不能关联按钮，读屏会把它当成一个「没有控件的标签」。
+                   换成 .field-label（同样的视觉，语义上只是小标题）。 -->
+              <span class="field-label">${t('settings.replayOnboarding')}</span>
               <div class="hint" style="margin-top:4px">${t('settings.helpHint')}</div>
               <button class="btn ghost" data-act="restart-onboarding" style="margin-top:8px">${t('settings.replayOnboarding')}</button>
               <!-- 历史 tab 下线告知。放这里而不是「备份与迁移」：这句话是
@@ -546,7 +626,9 @@
               <div class="hint">${tf('settings.historyRemovedNotice', '流量历史已从导航栏移除。已采集的数据仍保留在本机，未删除。')}</div>
               ${appearanceBody}
               ${diagBody}
-              ${window.OCApp.cfg ? '<div class="group-danger"><button class="btn ghost" data-act="clear">' + t('settings.clearAll') + '</button></div>' : ''}
+              ${window.OCApp.cfg ? '<div class="group-danger">'
+                + '<span id="clear-all-desc" class="sr-only">' + window.OCApp.esc(tf('settings.clearAllDesc', '删除本机保存的全部路由器配置和收藏，不影响路由器上的 OpenClash 本身。删除后需要重新填写。')) + '</span>'
+                + '<button class="btn ghost" data-act="clear" aria-describedby="clear-all-desc">' + t('settings.clearAll') + '</button></div>' : ''}
               <div class="hint">
                 ${t('settings.secretLocation')} <code>${t('settings.luciServices')}</code> → <code>OpenClash</code> → <code>${t('settings.luciPluginSettings')}</code> → <code>${t('settings.luciExternalControl')}</code>${t('settings.luciTabSuffix')}<br><br>
                 ${t('settings.secretWarning')}
@@ -698,14 +780,32 @@
       // 选中态手动切 class —— 没有重绘，DOM 还是这一份。
       function bindSeg(attr, setter) {
         const nodes = document.querySelectorAll('[' + attr + ']');
+        // 选中态三处要一起改：视觉 class、aria-checked（读屏念的）、
+        // tabindex（Tab 序列只留选中项）。
+        function pick(btn) {
+          const v = btn.getAttribute(attr);
+          if (typeof setter === 'function') setter(v);
+          for (let j = 0; j < nodes.length; j++) {
+            const on = nodes[j] === btn;
+            nodes[j].classList.toggle('on', on);
+            nodes[j].setAttribute('aria-checked', on ? 'true' : 'false');
+            nodes[j].setAttribute('tabindex', on ? '0' : '-1');
+          }
+        }
         for (let i = 0; i < nodes.length; i++) {
           const btn = nodes[i];
-          btn.addEventListener('click', () => {
-            const v = btn.getAttribute(attr);
-            if (typeof setter === 'function') setter(v);
-            for (let j = 0; j < nodes.length; j++) {
-              nodes[j].classList.toggle('on', nodes[j] === btn);
-            }
+          btn.addEventListener('click', () => pick(btn));
+          // 方向键在单选组里移动（WAI-ARIA radio 模式）：
+          // 只有选中项在 Tab 序列里，不进方向键就等于「组内其他项够不着」。
+          btn.addEventListener('keydown', (ev) => {
+            let d = 0;
+            if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') d = 1;
+            else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') d = -1;
+            else return;
+            ev.preventDefault();
+            const idx = Array.prototype.indexOf.call(nodes, btn);
+            const next = nodes[(idx + d + nodes.length) % nodes.length];
+            if (next) { pick(next); next.focus(); }
           });
         }
       }
@@ -968,6 +1068,51 @@
           // 桥不可用（比如浏览器里打开）也要把「读取中」收掉，别永远转圈
           ui.failoverLoaded = true;
           updateFailoverUi();
+        });
+      }
+
+      /* ---------- 自动选择路由器（M5 F1） ---------- */
+      const autoRouteBox = document.querySelector('#f-autoroute');
+      if (autoRouteBox) {
+        autoRouteBox.addEventListener('change', async function () {
+          const want = autoRouteBox.checked;
+          autoRouteBox.disabled = true;
+          try {
+            const r = await window.OCApp.bridgeCall('setAutoRoute', { enabled: want });
+            ui.autoRouteLoaded = true;
+            ui.autoRouteEnabled = !!(r && r.enabled);
+            ui.autoRouteRunning = !!(r && r.running);
+            updateAutoRouteUi();
+            if (!ui.autoRouteEnabled) {
+              window.OCApp.toast(tf('settings.autoRouteOffToast', '已关闭自动选路'));
+            } else if (ui.autoRouteRunning) {
+              window.OCApp.toast(tf('settings.autoRouteOnToast', '已开启自动选路'));
+            } else {
+              // 服务没跑：偏好存下来了，但轮询不会启动。必须说清楚，
+              // 否则用户以为开了、实际上路由器挂了也没人管。
+              window.OCApp.toast(tf('settings.autoRouteSavedNotif', '已保存，开启常驻通知后生效'), 4000);
+            }
+          } catch (e) {
+            // 失败要回滚勾选，不然 UI 显示已开、实际没开
+            autoRouteBox.checked = !want;
+            window.OCApp.toast(t('settings.setFailed', e.message), 3000);
+          } finally {
+            autoRouteBox.disabled = false;
+            updateAutoRouteUi();
+          }
+        });
+
+        // 进页面拉一次真实状态（开关值 / 服务在不在跑 / 手动保护期）
+        window.OCApp.bridgeCall('getAutoRouteStatus').then(function (r) {
+          ui.autoRouteLoaded = true;
+          ui.autoRouteEnabled = !!(r && r.enabled);
+          ui.autoRouteRunning = !!(r && r.running);
+          ui.autoRouteProtectedUntil = (r && typeof r.protectedUntil === 'number') ? r.protectedUntil : 0;
+          updateAutoRouteUi();
+        }).catch(function () {
+          // 桥不可用（比如浏览器里打开）也要把「读取中」收掉，别永远转圈
+          ui.autoRouteLoaded = true;
+          updateAutoRouteUi();
         });
       }
 
