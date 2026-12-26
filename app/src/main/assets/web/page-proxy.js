@@ -359,8 +359,9 @@
       const g = proxies.find((x) => x.name === group);
       if (g) g.now = node;
       paintSelection(group, node);
+      // 行内「已生效 ✓」已经是成功反馈，这里不再弹 toast（docs/DESIGN.md §E.3）：
+      // 同一个信息两处说，toast 还会挡住列表。
       paintSwitch(group, node, 'switched', '已生效 ✓');
-      window.OCApp.toast('已切换到 ' + node);
       setTimeout(function () { fadeSwitch(group, node); }, SWITCH_HOLD_MS - FADE_MS);
       scheduleSwitchReload(SWITCH_HOLD_MS);
     } catch (e) {

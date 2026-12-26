@@ -172,18 +172,24 @@
       </div>`;
   }
 
+  // 连接页汇总卡。
+  // v1.4.0 减法（docs/DESIGN.md §E.5 + §C.1 第 5 条）：删掉自造的「列表内合计」——
+  // 它是「当前列表里这些连接的瞬时合计」，和内核累计值口径不同，并排同字号显示会被
+  // 读成同一件事；想知道谁在吃流量，看下面的列表就行。
+  // 两个累计值同时降级成副标题（不再 18px 加粗），并标注「自内核启动」。
+  // 另：不再用 `uploadTotal || up` 兜底。拿不到累计值时显示 0，也不拿列表合计冒充累计值。
   function connSummary(conns, downloadTotal, uploadTotal) {
-    let up = 0;
-    let down = 0;
-    conns.forEach((c) => { up += num(c.upload); down += num(c.download); });
     return `
       <div class="card">
-        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;font-size:12px">
-          <div><div style="color:var(--muted)">活动连接</div><div style="font-size:18px;font-weight:600">${conns.length}</div></div>
-          <div><div style="color:var(--muted)">本机累计上传</div><div style="font-size:18px;font-weight:600;color:#22c55e">${fmtBytes(uploadTotal || up)}</div></div>
-          <div><div style="color:var(--muted)">本机累计下载</div><div style="font-size:18px;font-weight:600;color:#60a5fa">${fmtBytes(downloadTotal || down)}</div></div>
-          <div><div style="color:var(--muted)">列表内合计</div><div style="font-size:18px;font-weight:600">${fmtBytes(up + down)}</div></div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between">
+          <div style="color:var(--muted);font-size:12px">活动连接</div>
+          <div style="font-size:18px;font-weight:600">${conns.length}</div>
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;margin-top:8px">
+          <div><div style="color:var(--muted)">本机累计上传</div><div style="color:#22c55e">${fmtBytes(uploadTotal)}</div></div>
+          <div><div style="color:var(--muted)">本机累计下载</div><div style="color:#60a5fa">${fmtBytes(downloadTotal)}</div></div>
+        </div>
+        <div class="hint" style="margin:8px 0 0">累计值自内核启动起算，内核重启后归零。</div>
         <div style="display:flex;gap:8px;margin-top:12px">
           <button class="btn ghost" id="btn-conn-refresh" style="margin:0;flex:1;padding:10px;font-size:13px">刷新</button>
           <button class="btn" id="btn-conn-killall" style="margin:0;flex:1;padding:10px;font-size:13px;background:#ef4444">断开全部</button>

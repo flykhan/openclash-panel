@@ -87,10 +87,19 @@
 
   let cfg = loadCfg();
   let view = cfg ? 'proxy' : 'settings';
+  // v1.4.0 减法（docs/DESIGN.md §E.1）：历史页下线，底部导航只剩 4 个 tab。
+  // 两个入口仍然认 history 这个值，但都不会把用户丢进空白页：
+  //   · 深链 ?view=history（MainActivity 首次启动拼的）→ 重定向到状态页，那里有实时流量和累计值
+  //   · 运行时 window.__ocNav('history')（Activity 复用时的调试入口）→ 原地不动
+  // 以后要恢复：把 history 加回 VIEWS、删掉 LEGACY_VIEW、补回 nav 按钮和
+  // index.html 的 <script src="page-history.js">，PAGES 里的注册一直留着。
+  const LEGACY_VIEW = { history: 'net' };
+  const VIEWS = ['proxy', 'sub', 'net', 'settings'];
   // 调试/深链：支持 index.html?view=proxy 指定初始页面
   try {
     const forced = new URLSearchParams(location.search).get('view');
-    if (forced && ['proxy', 'sub', 'net', 'history', 'settings'].indexOf(forced) !== -1) view = forced;
+    if (forced && VIEWS.indexOf(forced) !== -1) view = forced;
+    else if (forced && LEGACY_VIEW[forced]) view = LEGACY_VIEW[forced];
   } catch (e) { /* ignore */ }
   let netTab = 'connections';
   let currentPage = null;
@@ -590,6 +599,8 @@
     proxy: () => window.PageProxy,
     sub: () => window.PageSub,
     net: () => window.PageNet,
+    // 历史页已下线（§E.1）：脚本不再随 index.html 加载，这里留着注册，
+    // 配合 LEGACY_VIEW 做重定向；恢复时补回 script 标签和 nav 按钮即可。
     history: () => window.PageHistory,
     settings: () => window.PageSettings,
   };
@@ -638,7 +649,6 @@
       <nav>
         ${navBtn('proxy', '⚡', t('nav.proxy'))}
         ${navBtn('net', '📊', t('nav.net'))}
-        ${navBtn('history', '🕘', t('nav.history'))}
         ${navBtn('sub', '📦', t('nav.sub'))}
         ${navBtn('settings', '⚙', t('nav.settings'))}
       </nav>
@@ -683,6 +693,12 @@
   // 内联 onclick 用：部分 ROM 的 WebView 上 addEventListener 绑的 click 不触发
   window.__ocNav = function (key) {
     console.log('[OC] __ocNav ' + key + ' view=' + view);
+    // 已下线的页面（history）在运行时导航里没有入口：原地不动，既不切页也不渲染空页。
+    // 只有深链 ?view=history 会落到替代页（见上面 LEGACY_VIEW 的注释）。
+    if (!PAGES[key] || LEGACY_VIEW[key]) {
+      if (LEGACY_VIEW[key]) console.warn('[OC] 页面已下线：' + key + '（流量看「状态」页）');
+      return;
+    }
     if (key === view) return;
     setView(key);
   };
